@@ -11,6 +11,9 @@ After the forward pass, a backward pass over each segment gives, for every
 shape, the cheapest cost from that shape to the segment's end. Forward plus
 backward is the best whole-segment cost through that shape, which yields each
 note's ``Alternative`` list and its ``close_call`` flag.
+
+Both passes compare shapes in groups rather than pair by pair (see ``_step``);
+the grouping is exact, so the answer is the same as the plain all-pairs search.
 """
 from __future__ import annotations
 
@@ -19,7 +22,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 
-from tabsolver.cost import Weights, move_cost, shape_cost
+from tabsolver.cost import Weights, shape_cost, shift_cost
 from tabsolver.instrument import Instrument
 from tabsolver.pitch import pitch_letter
 from tabsolver.score import Moment, Note, Score, moments
@@ -198,17 +201,70 @@ def _start_segment(m: Moment, shapes: list[Shape], shape_costs: list[float]) -> 
     return seg
 
 
+def _shared_ids(a: list[Shape], b: list[Shape]) -> frozenset[int]:
+    """Note ids present in both moments' shapes (every shape of a moment covers the same notes)."""
+    return (frozenset(p.note_id for p in a[0].placements)
+            & frozenset(p.note_id for p in b[0].placements))
+
+
+def _held_key(shape: Shape, shared: frozenset[int]) -> tuple[Placement, ...]:
+    """``shape``'s placements of the shared notes: two shapes connect only if these are equal."""
+    return tuple(p for p in shape.placements if p.note_id in shared)
+
+
 def _step(prev_shapes: list[Shape], prev_costs: list[float], shapes: list[Shape],
           shape_costs: list[float], w: Weights) -> tuple[list[float], list[int | None]]:
-    """One shortest-path layer: best cost and predecessor index for every shape."""
+    """One shortest-path layer: best cost and predecessor index for every shape.
+
+    The result is exactly that of the plain loop over all pairs::
+
+        for each shape s:   best, arg = min over i of  prev_costs[i] + move_cost(prev_shapes[i], s)
+                            (strict <, so on a tie the earliest i in shapes_for order wins)
+
+    but it is computed over groups of previous shapes instead of every one of them.
+    Why the grouping is exact, not a heuristic:
+
+    * ``move_cost(p, s)`` is ``inf`` unless ``p`` and ``s`` place the shared notes (the
+      held ones) identically, and is then ``shift_cost(p.position, s.position)``. So
+      ``p`` matters to ``s`` only through its *held key* (its placements of the shared
+      ids) and its position. Previous shapes are grouped by ``(held key, position)``;
+      ``s`` looks only at groups whose held key equals its own (all others are ``inf``),
+      and every shape of one group costs ``pc + d`` with the same ``d``.
+    * Within a group the candidate costs are ``pc + d``, the very same float sum the
+      plain loop computes (``pc`` first, then the move), so every candidate value is
+      bit-identical. Rounding is monotone, so a lower ``pc`` never gives a higher sum;
+      but two different ``pc`` can round to the same sum, and then the plain loop takes
+      the earlier index even if its ``pc`` was a hair higher. So a group keeps not one
+      shape but its *records*: walking the group in index order, each shape whose ``pc``
+      is strictly below every earlier one. A shape that is not a record has an earlier
+      shape with ``pc`` no higher, which ties or beats it for every ``d``, so it can
+      never be the plain loop's answer. Records are few (usually one).
+    * Across all candidate records ``s`` takes the lowest sum and, on equal sums, the
+      lowest index: the plain loop's rule, applied to a subset known to contain its answer.
+    * Unreachable previous shapes (``pc == inf``) can never win, so they are left out;
+      when nothing is reachable the result is ``inf`` with no predecessor, as before.
+    """
+    shared = _shared_ids(prev_shapes, shapes)
+    # held key -> position -> records [(path cost, index)], costs strictly falling, index rising
+    groups: dict[tuple[Placement, ...], dict[int | None, list[tuple[float, int]]]] = {}
+    for i, (p, pc) in enumerate(zip(prev_shapes, prev_costs)):
+        if pc == math.inf:
+            continue
+        records = groups.setdefault(_held_key(p, shared), {}).setdefault(p.position, [])
+        if not records or pc < records[-1][0]:
+            records.append((pc, i))
+
     costs: list[float] = []
     back: list[int | None] = []
     for s, sc in zip(shapes, shape_costs):
         best, arg = math.inf, None
-        for i, (p, pc) in enumerate(zip(prev_shapes, prev_costs)):
-            c = pc + move_cost(p, s, w)
-            if c < best:  # strict: on a tie the earlier shape in shapes_for order wins
-                best, arg = c, i
+        for position, records in groups.get(_held_key(s, shared), {}).items():
+            d = shift_cost(position, s.position, w)
+            for pc, i in records:
+                c = pc + d  # same operands, same order as pc + move_cost(p, s, w)
+                # pc and d are finite, so c is too and arg is set before any tie test.
+                if c < best or (c == best and i < arg):  # on a tie the earlier shape wins
+                    best, arg = c, i
         costs.append(best + sc)
         back.append(arg)
     return costs, back
@@ -219,20 +275,54 @@ def _backward(seg: _Segment, w: Weights) -> list[list[float]]:
 
     ``to_go[k][i]`` excludes ``shapes[k][i]``'s own cost (``costs`` already includes it),
     so ``costs[k][i] + to_go[k][i]`` is the best whole-segment cost through that shape.
+
+    The result is exactly the plain all-pairs value
+    ``min over t of (move_cost(s, t) + tc) + tg`` (``tc`` = ``t``'s shape cost, ``tg`` =
+    its own ``to_go``), computed over groups as in ``_step``, mirrored:
+
+    * Next-moment shapes are grouped by ``(held key, position)``; ``s`` looks only at
+      groups with its own held key, and the move to every shape of a group is the same
+      ``d = shift_cost(s.position, position)``.
+    * The value ``(d + tc) + tg`` is summed in the plain loop's order, so it is
+      bit-identical. It never decreases when ``tc`` or ``tg`` grows (rounding is
+      monotone), so a shape whose ``tc`` and ``tg`` are both no lower than another's in
+      its group can never give a smaller value. Each group keeps only its *front*: the
+      shapes no other member beats on both numbers. Only the minimum value is needed
+      (no predecessor), so ties need no tie-break.
+    * Shapes with ``tg == inf`` cannot reach the end and are left out; with nothing
+      left the value is ``inf``, as before.
     """
     last = len(seg.moments) - 1
     to_go: list[list[float]] = [[] for _ in seg.moments]
     to_go[last] = [0.0] * len(seg.shapes[last])
     for k in range(last - 1, -1, -1):
-        next_layer = list(zip(seg.shapes[k + 1], seg.shape_costs[k + 1], to_go[k + 1]))
+        shared = _shared_ids(seg.shapes[k], seg.shapes[k + 1])
+        members: dict[tuple[Placement, ...], dict[int | None, list[tuple[float, float]]]] = {}
+        for t, tc, tg in zip(seg.shapes[k + 1], seg.shape_costs[k + 1], to_go[k + 1]):
+            if tg < math.inf:
+                members.setdefault(_held_key(t, shared), {}).setdefault(t.position, []).append((tc, tg))
+        groups = {key: {pos: _front(pairs) for pos, pairs in by_pos.items()}
+                  for key, by_pos in members.items()}
         for s in seg.shapes[k]:
             best = math.inf
-            for t, tc, tg in next_layer:
-                c = move_cost(s, t, w) + tc + tg
-                if c < best:
-                    best = c
+            for position, front in groups.get(_held_key(s, shared), {}).items():
+                d = shift_cost(s.position, position, w)
+                for tc, tg in front:
+                    c = d + tc + tg  # same operands, same order as move_cost(s, t, w) + tc + tg
+                    if c < best:
+                        best = c
             to_go[k].append(best)
     return to_go
+
+
+def _front(pairs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """The ``(tc, tg)`` pairs not beaten on both numbers by another pair (duplicates kept once)."""
+    front: list[tuple[float, float]] = []
+    # Sorted by tc then tg: a pair survives only if its tg is below every pair kept so far.
+    for tc, tg in sorted(set(pairs)):
+        if not front or tg < front[-1][1]:
+            front.append((tc, tg))
+    return front
 
 
 def _alternatives(seg: _Segment, to_go: list[list[float]], k: int, chosen: Placement,

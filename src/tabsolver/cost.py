@@ -3,7 +3,8 @@
 ``shape_cost`` scores a single hand shape (stretch, span, barre, height);
 ``move_cost`` scores going from one moment's shape to the next, and is infinite
 when a note sounding in both moments would have to change place (a held note
-cannot move). ``Weights`` holds every tunable number in one place.
+cannot move); otherwise it is ``shift_cost`` of the two hand positions.
+``Weights`` holds every tunable number in one place.
 """
 from __future__ import annotations
 
@@ -57,8 +58,17 @@ def move_cost(a: Shape, b: Shape, w: Weights) -> float:
                 return math.inf
             i += 1
             j += 1
-    if a.position is None or b.position is None:
+    return shift_cost(a.position, b.position, w)
+
+
+def shift_cost(pos_a: int | None, pos_b: int | None, w: Weights) -> float:
+    """Cost of the hand moving from position ``pos_a`` to ``pos_b``: the finite part of ``move_cost``.
+
+    Public so the solver can price a move from positions alone once it knows no held
+    note changes place; ``move_cost`` calls it, so there is one formula.
+    """
+    if pos_a is None or pos_b is None:
         return 0.0  # an open hand has no position to shift from or to
-    if a.position == b.position:
+    if pos_a == pos_b:
         return 0.0
-    return w.shift_count + w.shift_dist * abs(a.position - b.position)
+    return w.shift_count + w.shift_dist * abs(pos_a - pos_b)

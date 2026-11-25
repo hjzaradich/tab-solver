@@ -1,7 +1,7 @@
 import math
 import pytest
 from helpers import note
-from tabsolver.cost import Weights, move_cost, shape_cost
+from tabsolver.cost import Weights, move_cost, shape_cost, shift_cost
 from tabsolver.instrument import PRESETS, fret_x
 from tabsolver.shapes import shapes_for
 
@@ -39,6 +39,20 @@ def test_move_costs():
     assert move_cost(low, high, W) == pytest.approx(3.0 + 0.5 * 4)
     assert move_cost(low, low, W) == 0
     assert move_cost(low, open_e, W) == 0 and move_cost(open_e, high, W) == 0
+
+def test_shift_cost_depends_only_on_positions():
+    assert shift_cost(1, 5, W) == pytest.approx(3.0 + 0.5 * 4)
+    assert shift_cost(5, 1, W) == shift_cost(1, 5, W)
+    assert shift_cost(7, 7, W) == 0.0
+    assert shift_cost(None, 5, W) == 0.0 and shift_cost(5, None, W) == 0.0
+    assert shift_cost(None, None, W) == 0.0
+    custom = Weights(shift_count=1.0, shift_dist=2.0)
+    assert shift_cost(2, 5, custom) == pytest.approx(1.0 + 2.0 * 3)
+
+def test_move_cost_is_shift_cost_when_no_held_note_moves():
+    low = pick([note(0, 60)], {(2, 1, 1)})
+    high = pick([note(1, 64)], {(2, 5, 1)})
+    assert move_cost(low, high, W) == shift_cost(low.position, high.position, W)
 
 def test_held_note_must_not_move():
     a = pick([note(0, 64)], {(2, 5, 4)})
