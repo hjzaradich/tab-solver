@@ -73,7 +73,7 @@
 
 Background: the forward and backward passes compare every shape of a moment with every shape of its neighbour. `move_cost(a, b)` depends on `a` only through (1) `a.position` and (2) `a`'s placements of the note ids also present in `b`. So the shapes of the previous moment can be collapsed into groups keyed by `(position, placements of the shared ids)`, keeping for each group the lowest path cost and, on a tie, the shape that comes first in `shapes_for` order. Each shape of the next moment then looks at groups, not shapes. The backward pass is the mirror image. This is exact, not a heuristic.
 
-- [ ] **Step 1: Write the oracle test** `tests/test_solver_oracle.py`. It contains its own plain dynamic programme `brute_force(score, inst, weights) -> (total_cost, {note_id: (string, fret)})` written directly from `moments`, `shapes_for`, `shape_cost`, `move_cost` (all shapes × all shapes, ties to the earlier shape, traced back from the cheapest final shape, earlier shape on a tie). It builds 40 scores with `random.Random(seed)` for seeds 0–39: 12 moments each, every moment a quarter note, each moment 1–3 distinct pitches drawn from MIDI 45–72, and with probability 0.3 the lowest note of a moment lasts 2 quarters instead of 1. Scores for which any moment has no shapes for its sounding notes are skipped (the oracle covers the all-playable case only); assert at least 15 scores were not skipped. For each remaining score assert `solve().total_cost == pytest.approx(oracle_cost, abs=1e-9)` and equal `(string, fret)` for every note.
+- [ ] **Step 1: Write the oracle test** `tests/test_solver_oracle.py`. It contains its own plain dynamic programme `brute_force(score, inst, weights) -> (total_cost, {note_id: (string, fret)})` written directly from `moments`, `shapes_for`, `shape_cost`, `move_cost` (all shapes × all shapes, ties to the earlier shape, traced back from the cheapest final shape, earlier shape on a tie). It builds 40 scores with `random.Random(seed)` for seeds 0–39, moment by moment: 12 moments, one per quarter note; each moment draws 1–3 distinct pitches from MIDI 45–72, and with probability 0.3 its lowest note lasts 2 quarters instead of 1. A draw is repeated (up to 50 times) until `shapes_for` is non-empty for the moment's sounding notes (the new notes plus a note still held from the previous moment). The oracle covers the all-playable case only: a score whose oracle cost is infinite (a held note that no consistent fingering can keep) is skipped; assert at least 25 of the 40 were not skipped. For each remaining score assert `solve().total_cost == pytest.approx(oracle_cost, abs=1e-9)` and equal `(string, fret)` for every note.
 - [ ] **Step 2: Run it against the current solver. Expected: PASS** (it pins today's behaviour before any change). If it fails, stop and report: the oracle or the solver is wrong.
 - [ ] **Step 3: Write the speed test** `tests/test_solver_speed.py`:
 
@@ -101,7 +101,7 @@ def test_dense_piece_solves_quickly():
 ```
 
 - [ ] **Step 4: Run it and record the time before any change** in the task report (it may already pass; record the number either way).
-- [ ] **Step 5: Implement the grouping in both passes of `solver.py`.** Also compute `shape_cost` once per shape, and reuse the result of `shapes_for` when two moments have the same sounding pitches and pins and no shared note ids matter to the shapes themselves (cache keyed by the tuple of `(note_id, pitch)` is NOT valid because placements carry note ids; cache the pitch-level enumeration only if `shapes.py` exposes it without interface change, otherwise skip caching).
+- [ ] **Step 5: Implement the grouping in both passes of `solver.py`.** Also compute `shape_cost` once per shape. Add no other cache unless the speed test still fails; if you add one, say so in the report.
 - [ ] **Step 6: Run `python -m pytest`. Expected: every existing test, the oracle and the speed test PASS.** Record the after time in the report.
 - [ ] **Step 7: Commit** `perf: group shapes by hand position in the solver passes`
 
@@ -181,7 +181,7 @@ def test_wrong_types_fall_back():       # {"audiveris_path": 5, "instrument": "x
 def test_default_is_standard_guitar(): inst = InstrumentConfig().build(); assert inst.open_strings == PRESETS["guitar"].open_strings and inst.written_octave_shift == -1
 def test_from_preset_copies_numbers(): c = InstrumentConfig.from_preset("bass-5"); assert (c.frets, c.open_reach, c.barre_reach) == (20, 4, 3) and c.tuning_text() == "B0 E1 A1 D2 G2"
 def test_overrides_apply_to_preset(): inst = replace(InstrumentConfig(), capo=2, open_reach=6).build(); assert (inst.capo, inst.open_reach) == (2, 6)
-def test_custom_tuning(): c = InstrumentConfig(preset=None, tuning="g4 c4 e4 a4", frets=12); assert c.build().open_strings == (69, 64, 60, 67) and c.tuning_text() == "G4 C4 E4 A4"
+def test_custom_tuning(): c = InstrumentConfig(preset=None, tuning="G4  C4 E4 A4", frets=12); assert c.build().open_strings == (69, 64, 60, 67) and c.tuning_text() == "G4 C4 E4 A4"
 def test_dict_round_trip(): c = InstrumentConfig(preset=None, tuning="D2 A2 D3 G3 B3 E4", capo=3, octave_shift=-1); assert InstrumentConfig.from_dict(c.to_dict()) == c
 @pytest.mark.parametrize("bad", [{"frets": "19"}, {"capo": True}, {"preset": 3}, {"octave_shift": 9}, {"octave_shift": "auto"}])
 def test_from_dict_rejects(bad): raises ValueError
@@ -271,7 +271,7 @@ class Session:
 {
   "app": {"version": "0.1.0"},
   "document": None,            # or {"name": "study.musicxml", "kind": "musicxml", "parts": ["Guitar"], "part": 0, "has_original": False}
-  "instrument": {…InstrumentConfig.to_dict(), "tuning_text": "E2 A2 D3 G3 B3 E4", "string_count": 6},
+  "instrument": {…InstrumentConfig.to_dict(), "name": "guitar", "tuning_text": "E2 A2 D3 G3 B3 E4", "string_count": 6},   # name = Instrument.name
   "presets": preset_list(),
   "score": None,               # or build_score_view(...)
   "pins": {"0": [2, 5]},       # keys are note ids as strings
@@ -289,7 +289,7 @@ Session rules:
 - Opening is all-or-nothing: the new file is read, its parts listed and its first solve completed before any session field changes. A failure raises `SessionError("Cannot open <name>: <reason>")` and leaves the previous document, pins and solution as they were. `<reason>` is the `ValueError` text, or `the file is not valid MusicXML.` for XML parse errors and bad zips, or `the file does not exist.` for a missing file.
 - A successful open clears pins, selects part 0, and keeps the current instrument.
 - Reading uses `read_score(source, part=part, octave_shift=cfg.octave_shift, default_octave_shift=inst.written_octave_shift)`.
-- `set_instrument(data)`: `data` holds `InstrumentConfig` fields and optionally `"part"`. Missing fields keep their current value. When `"preset"` is present and differs from the current preset and names a preset, start from `InstrumentConfig.from_preset(...)` for `frets`, `open_reach`, `barre_reach`, then apply the other fields in `data`. Build the instrument first; any `ValueError` becomes `SessionError` with the same text and nothing changes. A `part` outside the list raises `SessionError("This file has no part <n>.")`. The accepted config is stored in `settings.instrument` and saved.
+- `set_instrument(data)`: `data` holds `InstrumentConfig` fields and optionally `"part"`. Missing fields keep their current value. When `"preset"` is present and differs from the current preset and names a preset, start from `InstrumentConfig.from_preset(...)` for `frets`, `open_reach`, `barre_reach`, then apply the other fields in `data`. When `"preset"` is present and is `None` (custom) and `data` has no `"tuning"`, the tuning becomes the current `tuning_text()`, so switching to custom starts from the instrument on screen. Build the instrument first; any `ValueError` becomes `SessionError` with the same text and nothing changes. A `part` outside the list raises `SessionError("This file has no part <n>.")`. The accepted config is stored in `settings.instrument` and saved.
 - After a change the score is re-read and re-solved. Pins are then filtered: all are dropped when the part changed; otherwise a pin is dropped when its note id is gone or its `(string, fret)` is not in `inst.positions(pitch)`. When `n > 0` pins were dropped, `notices` gains `Removed 1 pin that no longer fits.` or `Removed <n> pins that no longer fit.`
 - A new session starts from `settings.instrument` when that builds; otherwise from `InstrumentConfig()`.
 - `pin` validates: no document → `SessionError("Open a piece first.")`; unknown note → `SessionError("That note is not in this piece.")`; position not available → `SessionError("That note cannot be played on string <s>, fret <f>.")`. Then re-solve. `unpin` of an unpinned note is not an error. With no document, `unpin` and `clear_pins` return the view unchanged.
@@ -319,7 +319,7 @@ def test_view_of_a_scale():   # seq(48, 50, 52) on guitar
     assert v["stats"]["notes"] == v["stats"]["placed"] == 3 and v["hints"] == []
 def test_unplayable_note_is_listed_unplaced():   # seq(48, 100, 50)
     m = v["moments"][1]; assert m["flag"] == "unplayable"
-    assert m["notes"][0] | {} == {"id": 1, "name": "E7", "duration": 1.0, "grace": False, "placed": False, "string": None, "fret": None, "finger": None, "pinned": False, "alternatives": []}
+    assert m["notes"][0] == {"id": 1, "name": "E7", "duration": 1.0, "grace": False, "placed": False, "string": None, "fret": None, "finger": None, "pinned": False, "alternatives": []}
     assert v["flags"][0]["moment"] == 1 and v["flags"][0]["beat"] == "2" and v["stats"]["unplayable"] == 1
 def test_close_call_marks_moment(): v for seq(64); v["moments"][0]["flag"] == "close_call"; v["stats"]["close_calls"] == 1
 def test_pinned_flag_and_capo_labels():
@@ -349,7 +349,10 @@ def test_instrument_change_drops_stale_pins(session):
 def test_set_instrument_preset_resets_numbers(session): v = session.set_instrument({"preset": "bass-4"}); assert (v["instrument"]["frets"], v["instrument"]["open_reach"], v["instrument"]["string_count"]) == (20, 4, 4)
 def test_set_instrument_rejects_bad_values(session): raises SessionError for {"capo": 99}; view()["instrument"]["capo"] == 0
 def test_instrument_is_remembered(tmp_path): s = Session(); s.set_instrument({"preset": "bass-5"}); s.close(); assert Session().view()["instrument"]["preset"] == "bass-5"
-def test_octave_shift_override(session): session.open_path(STUDY); v = session.set_instrument({"octave_shift": 0}); assert v["score"]["stats"]["placed"] < 15   # an octave up runs off the neck
+def test_octave_shift_override(session):
+    v = session.open_path(STUDY); assert v["score"]["moments"][0]["notes"][0]["name"] == "E4"      # auto: guitar reads an octave down
+    v = session.set_instrument({"octave_shift": 0}); assert v["score"]["moments"][0]["notes"][0]["name"] == "E5"
+    v = session.set_instrument({"octave_shift": None}); assert v["score"]["moments"][0]["notes"][0]["name"] == "E4"
 def test_changing_part_rereads_and_clears_pins(session, tmp_path):
     # two-part file: P1 "Melody" = E4 quarter, P2 "Bass" = E2 quarter (written an octave up, plain clefs)
     v = session.open_path(p); assert v["document"]["parts"] == ["Melody", "Bass"]; session.pin(0, 2, 5)
@@ -518,7 +521,14 @@ def test_no_music(tmp_path, stem): raises ScanError match "did not find any musi
 def test_timeout(tmp_path): raises ScanError match "took too long" for stem "slow" with timeout=1; the test finishes in under 10 s
 def test_cannot_start(tmp_path): raises ScanError match "could not be started" for [str(tmp_path / "nope.exe")]
 
-# test_session_scan.py   (fixture `scanning` = Session(scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", "<stem taken from a test-controlled variable>"]) with settings.audiveris_path = sys.executable)
+# test_session_scan.py
+# The session copies every scan source to ".../input<suffix>", so the fake engine cannot see the original name.
+# Fixture `scanning` therefore builds the command from the name the test last uploaded:
+#     mode = {"stem": "page"}
+#     Session(settings=Settings(audiveris_path=sys.executable),
+#             scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", mode["stem"] + src.suffix])
+# and a helper `scan(name, data=b"x")` sets mode["stem"] = Path(name).stem, then calls open_bytes(name, data).
+# `find_audiveris` is imported into session.py by name; patch `tabapp.session.find_audiveris` in test_missing_scanner.
 def test_scan_opens_result(scanning): v = scanning.open_bytes("page.pdf", b"%PDF-"); assert v["scan"]["state"] == "running" and v["scan"]["file"] == "page.pdf"
     scanning.wait_for_scan(30); v = scanning.view()
     assert v["scan"] == {"state": "idle", "message": "", "file": ""} and v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"], "part": 0, "has_original": True}
@@ -601,7 +611,7 @@ It calls `setup_logging(debug)`, creates the `Session`, opens `FILE` when given 
 - [ ] **Step 1: Write the failing tests.** `tests/app/test_server.py` uses a fixture that starts `make_server(Session())` on port 0 and a small `call(method, path, body=None, token=..., headers=...)` helper built on `urllib.request`. Required tests:
 
 ```python
-def test_index_carries_token(srv): body of GET / contains srv.token and not "{{TOKEN}}"     # test writes its own index.html? No: use the real web dir; the placeholder page from Task 2 must contain {{TOKEN}}
+def test_index_carries_token(srv): body of GET / contains srv.token and not "{{TOKEN}}"     # uses the real web dir; Step 3 puts the token meta tag into index.html
 def test_static_files_and_traversal(srv): GET /style.css is 200 or 404 depending on the file existing; GET /../settings.py, /%2e%2e/session.py and /api.py are 404; GET /index.html works
 def test_api_needs_token(srv): GET /api/state without header -> 403 {"error": "Forbidden"}; with wrong token -> 403; with token -> 200
 def test_api_rejects_foreign_host(srv): header Host: evil.example -> 403
@@ -669,7 +679,7 @@ Look and feel: system font stack; light and dark themes via `prefers-color-schem
 ```python
 def test_page_files_exist(): all five files exist in web_dir()
 def test_index_has_token_meta_and_required_ids(): text has '<meta name="app-token" content="{{TOKEN}}">' and each id listed under Produces as id="…"
-def test_no_external_resources(): no file in web_dir() matches r"https?://" except inside comments... simpler rule: the only allowed occurrence of "http" in any web file is none at all (the Audiveris link comes from the view)
+def test_no_external_resources(): across all files in web_dir(), every match of r"https?://[^\s\"'<>)]+" starts with "http://www.w3.org/" (XML namespaces only; the Audiveris link comes from the view, never from the page source)
 def test_scripts_are_modules(): index.html loads app.js with type="module"; app.js imports ./api.js and ./tabview.js
 ```
 
