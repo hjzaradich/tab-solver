@@ -176,3 +176,61 @@ def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
                           duration=sum((c.duration for c in chain), Fraction(0)),
                           measure=first.measure, beat=first.beat, grace=first.grace))
     return Score.of(notes)
+
+
+def _clear_tab(note_el: Element) -> None:
+    """Remove <string>/<fret> from a note, then any <technical>/<notations> left empty by that."""
+    for nt in note_el.findall("notations"):
+        for tech in nt.findall("technical"):
+            for tag in ("string", "fret"):
+                for child in tech.findall(tag):
+                    tech.remove(child)
+            if len(tech) == 0:
+                nt.remove(tech)
+        if len(nt) == 0:
+            note_el.remove(nt)
+
+
+def _set_tab(note_el: Element, string: int, fret: int) -> None:
+    """Give a note exactly one <string> and one <fret>, creating <notations>/<technical> if needed."""
+    _clear_tab(note_el)
+    notations = note_el.find("notations")
+    if notations is None:
+        notations = ET.Element("notations")
+        # Schema order: notations comes before lyric/play/listen; otherwise it goes last.
+        position = next((i for i, c in enumerate(note_el) if c.tag in ("lyric", "play", "listen")),
+                        len(note_el))
+        note_el.insert(position, notations)
+    technical = notations.find("technical")
+    if technical is None:
+        technical = ET.SubElement(notations, "technical")
+    # string first, then fret: deterministic; notation programs accept either order.
+    ET.SubElement(technical, "string").text = str(string)
+    ET.SubElement(technical, "fret").text = str(fret)
+
+
+def write_tab(src: Path, dst: Path, solution, *, part: int = 0) -> None:
+    """Copy ``src`` to ``dst`` with <string>/<fret> added for every placed note.
+
+    Every <note> of a placed note's tie chain gets the same string and fret (fret is
+    relative to the capo). Notes that are not placed lose any <string>/<fret> they had.
+    Everything else is left as read. ``src`` may be .mxl; ``dst`` is always plain UTF-8
+    XML with an XML declaration. A DOCTYPE in the source is not preserved (ElementTree
+    drops it). ``solution`` is a ``solver.Solution``.
+    """
+    tree = _load_tree(src)
+    parts = tree.getroot().findall("part")
+    if not 0 <= part < len(parts):
+        raise ValueError(f"part {part} out of range; the score has {len(parts)} part(s)")
+    part_el = parts[part]
+    # A note's id is its index among the part's pitched notes in document order.
+    index = {id(el): i for i, el in enumerate(e for e in part_el.iter("note")
+                                              if e.find("pitch") is not None)}
+    for chain in _tie_chains(part_el):
+        placement = solution.placements.get(index[id(chain[0])])
+        for note_el in chain:
+            if placement is None:
+                _clear_tab(note_el)
+            else:
+                _set_tab(note_el, placement.string, placement.fret)
+    tree.write(dst, encoding="UTF-8", xml_declaration=True)

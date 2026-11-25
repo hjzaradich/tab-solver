@@ -1,0 +1,51 @@
+import xml.etree.ElementTree as ET
+from helpers import xml_note as n, xml_score
+from tabsolver.instrument import PRESETS
+from tabsolver.musicxml import read_score, write_tab
+from tabsolver.solver import solve
+
+G = PRESETS["guitar"]
+
+def run(tmp_path, text):
+    src, dst = tmp_path / "in.musicxml", tmp_path / "out.musicxml"
+    src.write_text(text)
+    score = read_score(src, default_octave_shift=-1)
+    write_tab(src, dst, solve(score, G))
+    return src, dst, ET.parse(dst).getroot()
+
+def frets(root):
+    return [(x.findtext("notations/technical/string"), x.findtext("notations/technical/fret"))
+            for x in root.iter("note") if x.find("pitch") is not None]
+
+def test_every_note_gets_string_and_fret(tmp_path):
+    _, _, root = run(tmp_path, xml_score([n("C", 4) + n("D", 4) + n("E", 4)]))
+    assert frets(root) == [("5", "3"), ("4", "0"), ("4", "2")]
+
+def test_write_tab_marks_every_tied_segment(tmp_path):
+    _, _, root = run(tmp_path, xml_score([n("C", 4, dur=4, tie="start"), n("C", 4, dur=4, tie="stop")]))
+    assert frets(root) == [("5", "3"), ("5", "3")]
+
+def test_unplaced_note_gets_no_tab_and_loses_stale_tab(tmp_path):
+    stale = n("C", 8).replace("</note>", "<notations><technical><string>1</string><fret>9</fret></technical></notations></note>")
+    _, _, root = run(tmp_path, xml_score([n("C", 4) + stale]))
+    assert frets(root) == [("5", "3"), (None, None)]
+
+def test_output_reads_back_as_the_same_score(tmp_path):
+    src, dst, _ = run(tmp_path, xml_score([n("C", 4) + n("E", 4, chord=True) + n("G", 4, dur=2)]))
+    assert read_score(dst, default_octave_shift=-1) == read_score(src, default_octave_shift=-1)
+
+def test_existing_notations_are_kept(tmp_path):
+    slurred = n("C", 4).replace("</note>", '<notations><slur type="start"/></notations></note>')
+    _, _, root = run(tmp_path, xml_score([slurred]))
+    note_el = next(root.iter("note"))
+    assert note_el.find("notations/slur") is not None
+    assert len(note_el.findall("notations")) == 1
+
+def test_notations_inserted_before_lyric(tmp_path):
+    lyric = n("C", 4).replace("</note>", "<lyric><text>la</text></lyric></note>")
+    _, _, root = run(tmp_path, xml_score([lyric]))
+    assert [c.tag for c in next(root.iter("note"))][-2:] == ["notations", "lyric"]
+
+def test_output_has_xml_declaration(tmp_path):
+    _, dst, _ = run(tmp_path, xml_score([n("C", 4)]))
+    assert dst.read_bytes().startswith(b"<?xml")
