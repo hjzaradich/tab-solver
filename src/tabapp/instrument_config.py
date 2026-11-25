@@ -108,12 +108,23 @@ class InstrumentConfig:
         return " ".join(pitch_name(parse_pitch(n)) for n in self.tuning.split())
 
 
+# What the instrument picker shows for each preset; a preset missing here shows its name.
+PRESET_LABELS = {
+    "guitar": "Guitar",
+    "guitar-drop-d": "Guitar, drop D",
+    "guitar-7": "7-string guitar",
+    "bass-4": "Bass, 4 strings",
+    "bass-5": "Bass, 5 strings",
+}
+
+
 def preset_list() -> list[dict]:
     """The built-in presets, in PRESETS order, for the instrument picker."""
     return [
         {
             "id": key,
             "name": p.name,
+            "label": PRESET_LABELS.get(key, p.name),
             "tuning": _tuning_of(p),
             "frets": p.frets,
             "open_reach": p.open_reach,

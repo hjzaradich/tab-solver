@@ -66,6 +66,7 @@ def test_unplayable_note_is_listed_unplaced():
     # (moment 0), which comes first, so the unplayable flag is the first of its kind.
     flag = next(f for f in v["flags"] if f["kind"] == "unplayable")
     assert flag["moment"] == 1 and flag["beat"] == "2" and v["stats"]["unplayable"] == 1
+    assert v["stats"]["unplaced"] == 1 and v["stats"]["released"] == 0
     assert flag == {"kind": "unplayable", "reason": "out_of_range", "title": "Out of range",
                     "measure": "1", "beat": "2", "note_ids": [1],
                     "message": "E is outside the range of guitar", "moment": 1}
@@ -114,6 +115,8 @@ def test_study_view():
     v = view_of(score)
     assert v["stats"]["notes"] == 15 and v["stats"]["placed"] == 15
     assert v["stats"]["unplayable"] == 1 and v["stats"]["close_calls"] == 1
+    # The held-note flag placed its note, so nothing is unplaced; one note was released.
+    assert v["stats"]["unplaced"] == 0 and v["stats"]["released"] == 1
     held = v["flags"][0]
     assert (held["reason"], held["title"], held["measure"], held["beat"], held["note_ids"]) == (
         "held_note", "Held note released", "4", "3", [14])

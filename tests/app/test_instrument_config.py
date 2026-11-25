@@ -64,6 +64,19 @@ def test_preset_list():
     items = preset_list()
     assert [i["id"] for i in items] == list(PRESETS)
     assert items[0] == {
-        "id": "guitar", "name": "guitar", "tuning": "E2 A2 D3 G3 B3 E4",
+        "id": "guitar", "name": "guitar", "label": "Guitar", "tuning": "E2 A2 D3 G3 B3 E4",
         "frets": 19, "open_reach": 5, "barre_reach": 4,
     }
+
+
+def test_preset_labels_are_for_people():
+    labels = {i["id"]: i["label"] for i in preset_list()}
+    assert labels == {"guitar": "Guitar", "guitar-drop-d": "Guitar, drop D",
+                      "guitar-7": "7-string guitar", "bass-4": "Bass, 4 strings",
+                      "bass-5": "Bass, 5 strings"}
+
+
+def test_preset_label_falls_back_to_name(monkeypatch):
+    import tabapp.instrument_config as ic
+    monkeypatch.setitem(ic.PRESETS, "lute", PRESETS["guitar"])
+    assert preset_list()[-1]["label"] == "guitar"

@@ -56,6 +56,10 @@ def build_score_view(score: Score, solution: Solution, inst: Instrument,
         "stats": {
             "notes": len(score.notes),
             "placed": len(solution.placements),
+            # An "unplayable" flag either leaves its notes unplaced or (held_note) places
+            # them by releasing a held note, so the page counts these two separately.
+            "unplaced": len(score.notes) - len(solution.placements),
+            "released": sum(f.reason == "held_note" for f in solution.flags),
             "unplayable": sum(f.kind == "unplayable" for f in solution.flags),
             "close_calls": sum(f.kind == "close_call" for f in solution.flags),
             "cost": round(solution.total_cost, 2),
