@@ -2,6 +2,8 @@ import http.client
 import json
 import logging
 import socket
+import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -257,13 +259,20 @@ def test_bad_json_is_400(srv):
     assert raw(srv, "POST", "/api/pin", b"{").json == {"error": "Bad request."}
     assert raw(srv, "POST", "/api/unpin", {}).json == {"error": "Bad request."}
     assert raw(srv, "POST", "/api/instrument", b"[]").json == {"error": "Bad request."}
-    assert raw(srv, "POST", "/api/scanner", {}).json == {"error": "Bad request."}
-    assert raw(srv, "POST", "/api/scanner", {"path": 5}).json == {"error": "Bad request."}
 
 
-def test_scanner_route_reports_missing_file(srv, tmp_path):
-    r = raw(srv, "POST", "/api/scanner", {"path": str(tmp_path / "nope.exe")})
-    assert r.status == 400 and r.json["error"]
+def test_scanner_route_is_gone(srv, tmp_path):
+    # File-system paths never arrive over HTTP; only the native bridge sets the scanner.
+    assert raw(srv, "POST", "/api/scanner", {"path": str(tmp_path)}).status == 404
+    assert raw(srv, "POST", "/api/scanner", {"path": "x"}, token=None).status == 403
+    assert ("POST", "/api/scanner") not in ROUTES
+
+
+def test_no_route_handler_takes_a_path_from_the_body():
+    import inspect
+    for name in set(ROUTES.values()):
+        src = inspect.getsource(getattr(server_mod._Handler, name))
+        assert "set_audiveris_path" not in src and '"path"' not in src, name
 
 
 def test_export_download(srv):
@@ -401,7 +410,94 @@ def test_busy_port_raises(sess, srv):
 
 
 def test_routes_table_points_at_handler_methods():
-    assert len(ROUTES) == 11
+    assert len(ROUTES) == 10
     for (method, path), name in ROUTES.items():
         assert method in ("GET", "POST") and path.startswith("/api/")
         assert callable(getattr(server_mod._Handler, name)), name
+
+
+# --- fix round 1 ---
+
+@pytest.mark.parametrize("path", ["/C:foo.css", "/a:b.png", "/index.html::$DATA", "/C%3Afoo.css"])
+def test_static_rejects_colon_names(srv, path):
+    assert raw(srv, "GET", path, token=None).status == 404
+
+
+def test_static_file_must_resolve_inside_web_dir(srv, monkeypatch, tmp_path):
+    (tmp_path / "web").mkdir()
+    (tmp_path / "web" / "a.css").write_bytes(b"x")
+    (tmp_path / "other.css").write_bytes(b"secret")
+    try:
+        (tmp_path / "web" / "link.css").symlink_to(tmp_path / "other.css")
+    except OSError:
+        pytest.skip("no symlinks")
+    monkeypatch.setattr(server_mod, "web_dir", lambda: tmp_path / "web")
+    assert raw(srv, "GET", "/a.css", token=None).status == 200
+    assert raw(srv, "GET", "/link.css", token=None).status == 404
+
+
+def _stalled(srv, head_extra, send_body=b""):
+    s = socket.create_connection(("127.0.0.1", srv.port), timeout=10)
+    crlf = chr(13) + chr(10)
+    head = crlf.join(["POST /api/open?name=a.musicxml HTTP/1.1", f"Host: 127.0.0.1:{srv.port}",
+                      f"X-App-Token: {srv.token}", *head_extra, "", ""])
+    s.sendall(head.encode() + send_body)
+    return s
+
+
+def test_stalled_client_times_out_and_does_not_block_others(srv, monkeypatch):
+    monkeypatch.setattr(server_mod._Handler, "timeout", 0.5)
+    before = threading.active_count()
+    s = _stalled(srv, ["Content-Length: 1000000"], b"abc")
+    try:
+        assert call(srv, "GET", "/api/scan")["state"] == "idle"
+        s.settimeout(5)
+        for _ in range(50):  # the stalled handler thread ends once its timeout passes
+            if threading.active_count() <= before:
+                break
+            time.sleep(0.1)
+        assert threading.active_count() <= before
+    finally:
+        s.close()
+
+
+def test_default_timeout_is_set():
+    assert 0 < server_mod._Handler.timeout <= 60
+
+
+def test_short_body_is_400_and_opens_nothing(srv, sess):
+    s = _stalled(srv, ["Content-Length: 5000"], b"<score-partwise>")
+    with s:
+        s.shutdown(socket.SHUT_WR)
+        assert s.recv(64).startswith(b"HTTP/1.0 400")
+    assert sess.view()["document"] is None
+
+
+def test_tokens_never_reach_the_log(srv, sess, monkeypatch, caplog):
+    open_sample(srv)
+    with caplog.at_level(logging.DEBUG, logger="tabapp"):
+        assert raw(srv, "GET", f"/api/export?format=text&token={srv.token}", token=None).status == 200
+        monkeypatch.setattr(sess, "export", lambda fmt: (_ for _ in ()).throw(RuntimeError("boom")))
+        assert raw(srv, "GET", f"/api/export?format=text&token={srv.token}", token=None).status == 500
+    assert "boom" in caplog.text
+    assert srv.token not in caplog.text
+    assert "/api/export" in caplog.text
+
+
+def test_json_body_over_1mb_is_400(srv):
+    r = raw(srv, "POST", "/api/instrument", b"{}", headers={"Content-Length": str(1024 * 1024 + 1)})
+    assert (r.status, r.json) == (400, {"error": "Bad request."})
+
+
+def test_deeply_nested_json_is_400(srv):
+    r = raw(srv, "POST", "/api/instrument", b"[" * 100000)
+    assert (r.status, r.json) == (400, {"error": "Bad request."})
+
+
+def test_html_needs_local_host(srv, monkeypatch, tmp_path):
+    for path in ("/", "/index.html"):
+        assert raw(srv, "GET", path, token=None, headers={"Host": "evil.example"}).status == 403
+        assert raw(srv, "GET", path, token=None, headers={"Host": f"localhost:{srv.port}"}).status == 200
+    (tmp_path / "a.css").write_bytes(b"x")
+    monkeypatch.setattr(server_mod, "web_dir", lambda: tmp_path)
+    assert raw(srv, "GET", "/a.css", token=None, headers={"Host": "evil.example"}).status == 200

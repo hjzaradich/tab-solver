@@ -25,6 +25,7 @@ from tabapp.session import Session, SessionError
 log = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+MAX_JSON_BYTES = 1024 * 1024
 TOKEN_HEADER = "X-App-Token"
 
 #: (method, path) -> name of the _Handler method that serves it. Static files are not listed.
@@ -37,7 +38,6 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/pin"): "_cmd_pin",
     ("POST", "/api/unpin"): "_cmd_unpin",
     ("POST", "/api/clear-pins"): "_cmd_clear_pins",
-    ("POST", "/api/scanner"): "_cmd_scanner",
     ("GET", "/api/export"): "_cmd_export",
     ("GET", "/api/original"): "_cmd_original",
 }
@@ -71,6 +71,11 @@ _CSP = ("default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsaf
         "frame-src 'self'; object-src 'none'; base-uri 'none'")
 
 _BAD_REQUEST = "Bad request."
+
+
+def _strip_query(text: str) -> str:
+    """Remove any query string from a logged request line like ``GET /x?token=t HTTP/1.1``."""
+    return " ".join(w.split("?", 1)[0] for w in text.split(" "))
 
 
 class PortInUseError(OSError):
@@ -109,12 +114,15 @@ class _Handler(BaseHTTPRequestHandler):
     """One request: check access, find the route, run it, write the reply."""
 
     server: _Httpd
+    # Seconds a client may stall on a read; without it a stalled client holds a thread forever.
+    timeout = 15
 
     # --- plumbing ---
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 (stdlib name)
         """Log to the "tabapp" logger at DEBUG; stderr may not exist in the windowed exe."""
-        log.debug("%s %s", self.address_string(), format % args)
+        # The request line may carry ?token=..., so queries are cut before logging.
+        log.debug("%s %s", self.address_string(), _strip_query(format % args))
 
     def _dispatch(self) -> None:
         """Common entry for every HTTP method."""
@@ -129,6 +137,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if result is not None:  # downloads write their own reply
                     self._reply_json(200, result)
             elif self.command == "GET":
+                if path == "/" or path.lower().endswith(".html"):
+                    self._check_host()  # the page holds the token: keep rebinding origins out
                 self._serve_static(path)
             else:
                 # Known static file with the wrong method is 405, anything else 404.
@@ -142,21 +152,26 @@ class _Handler(BaseHTTPRequestHandler):
             log.warning("request failed: %s", e, exc_info=True)
             self._reply_json(400, {"error": str(e)})
         except Exception:
-            log.exception("unexpected error in %s %s", self.command, self.path)
+            log.exception("unexpected error in %s %s", self.command, urlsplit(self.path).path)
             self._reply_json(500, {"error": "Something went wrong. Details are in the log."})
 
     do_GET = do_POST = do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _dispatch
 
     def _check_access(self, path: str) -> None:
         """403 unless the Host header and the token are right (checked before routing)."""
-        host = (self.headers.get("Host") or "").lower()
+        self._check_host()
         supplied = self.headers.get(TOKEN_HEADER)
         if supplied is None and path in _QUERY_TOKEN_PATHS:
             supplied = (self._query.get("token") or [None])[0]
         # Bytes, because compare_digest rejects non-ASCII str.
         token_ok = supplied is not None and hmac.compare_digest(
             supplied.encode("utf-8"), self.server.token.encode("utf-8"))
-        if host not in self.server.allowed_hosts or not token_ok:
+        if not token_ok:
+            raise _HttpError(403, "Forbidden")
+
+    def _check_host(self) -> None:
+        """403 unless the Host header names this server on 127.0.0.1 or localhost."""
+        if (self.headers.get("Host") or "").lower() not in self.server.allowed_hosts:
             raise _HttpError(403, "Forbidden")
 
     def _run_api(self, path: str) -> dict | None:
@@ -167,11 +182,14 @@ class _Handler(BaseHTTPRequestHandler):
                 raise _HttpError(405, "Method not allowed.")
             raise _HttpError(404, "Not found.")
         if self.command == "POST":
-            self._body = self._read_body()
+            self._body = self._read_body(MAX_UPLOAD_BYTES if path == "/api/open" else MAX_JSON_BYTES)
         return getattr(self, name)()
 
-    def _read_body(self) -> bytes:
-        """Read exactly Content-Length bytes (413 above the limit, without reading)."""
+    def _read_body(self, limit: int) -> bytes:
+        """Read exactly Content-Length bytes; above ``limit`` nothing is read.
+
+        An upload over the limit is 413; a JSON body over it is a plain 400.
+        """
         raw = self.headers.get("Content-Length")
         if raw is None:
             if self.headers.get("Transfer-Encoding"):  # chunked bodies are not supported
@@ -180,9 +198,16 @@ class _Handler(BaseHTTPRequestHandler):
         if not raw.strip().isdigit():
             raise _HttpError(400, _BAD_REQUEST)
         length = int(raw)
-        if length > MAX_UPLOAD_BYTES:
-            raise _HttpError(413, "That file is too large.")
-        return self.rfile.read(length)
+        if length > limit:
+            if limit == MAX_UPLOAD_BYTES:
+                raise _HttpError(413, "That file is too large.")
+            self.close_connection = True
+            raise _HttpError(400, _BAD_REQUEST)
+        body = self.rfile.read(length)
+        if len(body) != length:  # the client hung up early; never act on half a file
+            self.close_connection = True
+            raise _HttpError(400, _BAD_REQUEST)
+        return body
 
     def _json_fields(self, *keys: str) -> list:
         """The values of ``keys`` from the JSON object body; 400 when it is not one or lacks a key."""
@@ -195,7 +220,7 @@ class _Handler(BaseHTTPRequestHandler):
         """The request body as a JSON object, else 400."""
         try:
             data = json.loads(self._body.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # RecursionError: deep nesting
             raise _HttpError(400, _BAD_REQUEST) from None
         if not isinstance(data, dict):
             raise _HttpError(400, _BAD_REQUEST)
@@ -229,7 +254,8 @@ class _Handler(BaseHTTPRequestHandler):
         """The file name a static path asks for, or None if it is not a servable plain name."""
         name = "index.html" if path == "/" else unquote(path[1:])
         # Only files directly inside web_dir(): no separators, no hidden or parent names.
-        if not name or "/" in name or "\\" in name or "\0" in name or name.startswith("."):
+        # ":" would make a Windows drive-relative path ("C:x") or an NTFS stream ("a::$DATA").
+        if not name or any(c in name for c in "/\\:\0") or name.startswith("."):
             return None
         if PurePosixPath(name).suffix.lower() not in _STATIC_TYPES:
             return None
@@ -242,7 +268,7 @@ class _Handler(BaseHTTPRequestHandler):
     def _serve_static(self, path: str) -> None:
         name = self._static_name(path)
         file = web_dir() / name if name else None
-        if file is None or not file.is_file():
+        if file is None or not file.is_file() or file.resolve().parent != web_dir().resolve():
             raise _HttpError(404, "Not found.")
         body = file.read_bytes()
         suffix = file.suffix.lower()
@@ -284,12 +310,6 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _cmd_clear_pins(self) -> dict:
         return self.server.session.clear_pins()
-
-    def _cmd_scanner(self) -> dict:
-        (path,) = self._json_fields("path")
-        if not isinstance(path, str):
-            raise _HttpError(400, _BAD_REQUEST)
-        return self.server.session.set_audiveris_path(path)
 
     def _cmd_export(self) -> None:
         fmt = (self._query.get("format") or [""])[0]

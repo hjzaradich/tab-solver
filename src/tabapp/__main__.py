@@ -50,7 +50,11 @@ def start_app(args: argparse.Namespace) -> tuple[Session, AppServer]:
                 log.warning("could not open %s: %s", args.file, e, exc_info=True)
                 print(str(e))
         server = make_server(session, port=args.port)
-        server.start()
+        try:
+            server.start()
+        except BaseException:
+            server.stop()
+            raise
     except BaseException:
         session.close()
         raise
@@ -78,6 +82,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         session, server = start_app(args)
     except PortInUseError as e:
         print(f"Port {e.port} is already in use.")
+        return 1
+    except (OSError, OverflowError) as e:  # a bad or forbidden port
+        print(f"Could not start on port {args.port}: {getattr(e, 'strerror', None) or e}")
         return 1
     try:
         print(f"Tab Solver is running at {server.url}")

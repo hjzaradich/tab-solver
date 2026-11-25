@@ -84,9 +84,16 @@ def test_main_stops_server_and_closes_session(no_wait, monkeypatch, capsys):
         with urllib.request.urlopen(seen["url"]) as r:
             assert r.status == 200
     monkeypatch.setattr(app_main, "wait_for_interrupt", waiting)
+    real_start = app_main.start_app
+
+    def recording(args):
+        seen["session"], server = real_start(args)
+        return seen["session"], server
+    monkeypatch.setattr(app_main, "start_app", recording)
     assert main(["--no-open"]) == 0
     with pytest.raises(OSError):
         urllib.request.urlopen(seen["url"], timeout=2)
+    assert not seen["session"]._work_dir.exists()
 
 
 def test_main_stops_even_when_interrupted_with_error(monkeypatch):
@@ -125,3 +132,27 @@ def test_wait_for_interrupt_returns_on_ctrl_c(monkeypatch):
         raise KeyboardInterrupt
     monkeypatch.setattr(app_main.time, "sleep", interrupt)
     app_main.wait_for_interrupt()
+
+
+@pytest.mark.parametrize("port", ["70000", "-1"])
+def test_main_reports_bad_port(no_wait, capsys, port):
+    assert main(["--no-open", "--port", port]) == 1
+    out = capsys.readouterr().out
+    assert out.startswith(f"Could not start on port {port}:") and "already in use" not in out
+
+
+def test_start_app_stops_server_when_start_fails(monkeypatch):
+    made = []
+    real = app_main.make_server
+
+    def tracking(session, **kw):
+        server = real(session, **kw)
+        made.append((session, server))
+        return server
+    monkeypatch.setattr(app_main, "make_server", tracking)
+    monkeypatch.setattr(app_main.AppServer, "start", lambda self: (_ for _ in ()).throw(RuntimeError("no")))
+    with pytest.raises(RuntimeError):
+        start_app(parse_args(["--no-open"]))
+    session, server = made[0]
+    assert server._stopped
+    assert not session._work_dir.exists()
