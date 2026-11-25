@@ -23,12 +23,14 @@ from typing import Mapping
 from xml.etree.ElementTree import ParseError
 
 from tabsolver.instrument import PRESETS, Instrument
-from tabsolver.musicxml import list_parts, read_score, to_plain_xml
+from tabsolver.musicxml import list_parts, read_score, to_plain_xml, write_tab
+from tabsolver.render import ascii_tab, format_flags
 from tabsolver.score import Score
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__
 from tabapp.instrument_config import InstrumentConfig, preset_list
+from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
 from tabapp.settings import Settings
 from tabapp.viewmodel import build_score_view
@@ -40,7 +42,8 @@ Pins = dict[int, tuple[int, int]]  # note id -> (string, fret)
 _MUSIC_SUFFIXES = (".musicxml", ".xml", ".mxl")
 _SOURCE = "source.musicxml"      # the normalised copy every re-read uses
 _INCOMING = "incoming.musicxml"  # where a file being opened is checked before it replaces _SOURCE
-_CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
+EXPORT_FORMATS = ("musicxml", "text", "project")
+_CONFIG_FIELDS =frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
 
 
 class SessionError(Exception):
@@ -51,7 +54,7 @@ class SessionError(Exception):
 class _Document:
     """What the open document is, as opposed to what was computed from it."""
 
-    kind: str                     # "musicxml" (later tasks add projects and scans)
+    kind: str                     # "musicxml" or "project" (a later task adds scans)
     name: str                     # display name, never used as a file name
     original: Path | None = None  # e.g. the scanned image a score came from
 
@@ -158,35 +161,76 @@ class Session:
         return self.open_path(sample_path(), "Sample study.musicxml")
 
     def _check_supported(self, suffix: str, name: str) -> None:
-        if suffix not in _MUSIC_SUFFIXES:
+        if suffix not in _MUSIC_SUFFIXES + (PROJECT_SUFFIX,):
             raise SessionError(f"Cannot open {name}: this file type is not supported.")
 
     def _open_file(self, path: Path, name: str) -> None:
         """Dispatch on the lower-cased suffix (later tasks add projects and scans here)."""
         suffix = path.suffix.lower()
         self._check_supported(suffix, name)
-        self._load_music(path, _Document(kind="musicxml", name=name))
+        if suffix == PROJECT_SUFFIX:
+            self._load_project(path, name)
+        else:
+            self._load_music(path, _Document(kind="musicxml", name=name))
 
-    def _load_music(self, path: Path, doc: _Document) -> None:
-        """Make the MusicXML file at ``path`` the current document, keeping the instrument.
+    def _load_music(self, path: Path, doc: _Document, *, project: ProjectData | None = None,
+                    label: str | None = None) -> None:
+        """Make the MusicXML file at ``path`` the current document.
 
         The file is copied to plain XML, its parts listed and part 0 read and solved
         before anything changes; any failure raises ``SessionError`` and changes nothing.
+        With ``project``, its instrument, part and pins are used instead (pins through
+        the stale-pin filter) and the instrument becomes the session's, saved to settings.
+        ``label`` (default: the document name) is what error messages call the file.
         """
+        cfg, part = (project.instrument, project.part) if project else (self._cfg, 0)
         incoming = self._work_dir / _INCOMING
         try:
+            inst = cfg.build()
             to_plain_xml(path, incoming)
             parts = tuple(list_parts(incoming))
-            score = self._read(incoming, self._cfg, self._inst, 0)
-            solution, ms = _timed_solve(score, self._inst, {})
+            if part >= len(parts):
+                raise ValueError(f"This file has no part {part}.")
+            score = self._read(incoming, cfg, inst, part)
+            pins = _fitting_pins(project.pins, score, inst) if project else {}
+            solution, ms = _timed_solve(score, inst, pins)
             os.replace(incoming, self._work_dir / _SOURCE)
         except (ValueError, OSError, ParseError, zipfile.BadZipFile) as e:
             incoming.unlink(missing_ok=True)
-            raise _wrapped(f"Cannot open {doc.name}: {_reason(e)}") from e
-        self._loaded = _Loaded(doc, parts, 0, score, solution, ms)
-        self._pins = {}
+            raise _wrapped(f"Cannot open {label or doc.name}: {_reason(e)}") from e
+        self._loaded = _Loaded(doc, parts, part, score, solution, ms)
+        self._pins = pins
+        if project:
+            self._cfg, self._inst = cfg, inst
+            self._note_dropped_pins(len(project.pins) - len(pins))
+            self._save_instrument()
         log.info("opened %s: %d notes, %d flags, solved in %d ms",
                  doc.name, len(score.notes), len(solution.flags), ms)
+
+    def _load_project(self, path: Path, name: str) -> None:
+        """Open the ``.tabproj`` at ``path``; all-or-nothing like every other open."""
+        try:
+            data = load_project(path)
+        except (ValueError, OSError) as e:
+            reason = str(e) if isinstance(e, ValueError) else _reason(e)
+            raise _wrapped(f"Cannot open {name}: {reason}") from e
+        # The embedded piece goes through the normal MusicXML path from a file of its own.
+        embedded = self._work_dir / "project.musicxml"
+        try:
+            embedded.write_bytes(data.musicxml.encode("utf-8"))
+            self._load_music(embedded, _Document(kind="project", name=data.name),
+                            project=data, label=name)
+        except OSError as e:
+            raise _wrapped(f"Cannot open {name}: the file could not be read.") from e
+        finally:
+            embedded.unlink(missing_ok=True)
+
+    def _note_dropped_pins(self, dropped: int) -> None:
+        """Queue the one-time notice about pins that were removed because they no longer fit."""
+        if dropped == 1:
+            self._notices.append("Removed 1 pin that no longer fits.")
+        elif dropped > 1:
+            self._notices.append(f"Removed {dropped} pins that no longer fit.")
 
     # --- Instrument ---
 
@@ -217,10 +261,7 @@ class Session:
             dropped = len(self._pins) - len(pins)
 
             self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
-            if dropped == 1:
-                self._notices.append("Removed 1 pin that no longer fits.")
-            elif dropped > 1:
-                self._notices.append(f"Removed {dropped} pins that no longer fit.")
+            self._note_dropped_pins(dropped)
             self._save_instrument()
             log.info("instrument changed")
             return self.view()
@@ -303,6 +344,61 @@ class Session:
         solution, ms = _timed_solve(self._loaded.score, self._inst, pins)
         self._loaded = dataclasses.replace(self._loaded, solution=solution, solve_ms=ms)
         self._pins = pins
+
+    # --- Exporting ---
+
+    def export(self, fmt: str) -> tuple[str, bytes]:
+        """The open document as ``fmt`` (one of ``EXPORT_FORMATS``): (suggested file name, content)."""
+        with self._lock:
+            name, content = self._build_export(fmt)
+            log.info("exported %s as %s", fmt, name)
+            return name, content
+
+    def export_to(self, fmt: str, dst: Path) -> None:
+        """Write ``export(fmt)`` to ``dst``; creates no folders, so a missing one is an error."""
+        with self._lock:
+            dst = Path(dst)
+            _, content = self._build_export(fmt)
+            try:
+                dst.write_bytes(content)
+            except OSError as e:
+                raise _wrapped(f"Could not save {dst.name}: {e.strerror or e}") from e
+            log.info("exported %s to %s", fmt, dst.name)
+
+    def _build_export(self, fmt: str) -> tuple[str, bytes]:
+        """Build an export without logging it (both public methods log their own line)."""
+        if self._loaded is None:
+            raise SessionError("Open a piece first.")
+        if fmt not in EXPORT_FORMATS:
+            raise SessionError(f"Unknown export format: {fmt}")
+        loaded = self._loaded
+        # Only the last suffix goes: "piece.tab.musicxml" -> "piece.tab".
+        stem = Path(loaded.doc.name).stem
+        source = self._work_dir / _SOURCE
+        try:
+            if fmt == "musicxml":
+                tmp = self._work_dir / "export.musicxml"
+                try:
+                    write_tab(source, tmp, loaded.solution, part=loaded.part)
+                    return f"{stem}.tab.musicxml", tmp.read_bytes()
+                finally:
+                    tmp.unlink(missing_ok=True)
+            if fmt == "text":
+                return f"{stem}.tab.txt", self._text_export(loaded).encode("utf-8")
+            data = ProjectData(loaded.doc.name, source.read_text(encoding="utf-8"),
+                               self._cfg, loaded.part, dict(self._pins))
+            return f"{stem}{PROJECT_SUFFIX}", project_bytes(data)
+        except (OSError, ValueError) as e:
+            raise _wrapped(f"Could not export {loaded.doc.name}: {_reason(e)}") from e
+
+    def _text_export(self, loaded: _Loaded) -> str:
+        """Name, instrument, ASCII tab and flags as plain text, ending in one newline."""
+        header = f"{self._inst.name}: {self._cfg.tuning_text()}"
+        if self._cfg.capo != 0:
+            header += f", capo {self._cfg.capo}"
+        tab = ascii_tab(loaded.score, loaded.solution, self._inst).rstrip("\n")
+        flags = format_flags(loaded.solution.flags)
+        return "\n".join([loaded.doc.name, header, "", tab, "", flags]) + "\n"
 
     # --- Shared helpers ---
 
