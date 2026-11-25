@@ -15,6 +15,7 @@ from tabsolver.cost import Weights, move_cost, shape_cost
 from tabsolver.instrument import PRESETS
 from tabsolver.score import Score, moments
 from tabsolver.shapes import shapes_for
+from tabsolver import solver as solver_module
 from tabsolver.solver import solve
 
 G, W = PRESETS["guitar"], Weights()
@@ -201,10 +202,151 @@ def test_backward_is_bit_identical_to_plain_loop_on_near_ties(seed):
     assert _backward(seg, W) == backward_table(noisy, W)
 
 
+# --- Infinite weights -------------------------------------------------------------------
+# An infinite weight is a legitimate way to say "never shift". The plain all-pairs passes
+# simply never pick an infinite candidate; the grouped passes must do the same (and not crash).
+
+INF_SHIFT = Weights(shift_count=math.inf)
+INF_DIST = Weights(shift_dist=math.inf)
+# inf * 0 in shape_cost: every shape without a barre costs NaN, which the plain loops never pick.
+INF_BARRE = Weights(barre=math.inf)
+
+
+def plain_backward(seg, w):
+    """The all-pairs backward pass the solver used before grouping (commit e8e4999)."""
+    last = len(seg.moments) - 1
+    to_go = [[] for _ in seg.moments]
+    to_go[last] = [0.0] * len(seg.shapes[last])
+    for k in range(last - 1, -1, -1):
+        next_layer = list(zip(seg.shapes[k + 1], seg.shape_costs[k + 1], to_go[k + 1]))
+        for s in seg.shapes[k]:
+            best = math.inf
+            for t, tc, tg in next_layer:
+                c = move_cost(s, t, w) + tc + tg
+                if c < best:
+                    best = c
+            to_go[k].append(best)
+    return to_go
+
+
+def reference_solve(score, w):
+    """``solve`` with both passes swapped for the plain all-pairs loops: the pre-grouping solver.
+
+    Everything else (segments, flags, alternatives) is the solver's own code, which grouping
+    did not touch, so this is the old behaviour even where the oracle has no answer
+    (no shift-free path, so the solver flags and drops notes).
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(solver_module, "_step", plain_step)
+        mp.setattr(solver_module, "_backward", plain_backward)
+        return solve(score, G, w)
+
+
+def assert_matches_oracle(score, w):
+    """Solver == brute force (cost, spots, alternatives) for a score with a finite oracle cost."""
+    cost, spots = brute_force(score, G, w)
+    assert cost < math.inf
+    sol = solve(score, G, w)
+    assert sol.total_cost == cost
+    assert {nid: (p.string, p.fret) for nid, p in sol.placements.items()} == spots
+    expected = brute_alternatives(score, G, w, spots, cost)
+    assert set(sol.alternatives) == set(expected)
+    for nid, alts in sol.alternatives.items():
+        assert [(a.string, a.fret) for a in alts] == [(s, f) for s, f, _ in expected[nid]], nid
+        assert [a.extra_cost for a in alts] == pytest.approx(
+            [e for _, _, e in expected[nid]], abs=1e-9), nid
+    assert sol == reference_solve(score, w)
+
+
+def test_infinite_shift_reviewer_case_60_then_72():
+    # C4 then C5: string 3 fret 5 and string 1 fret 8 share position 5, so no shift is needed.
+    assert_matches_oracle(Score.of([note(0, 60, onset=0), note(1, 72, onset=1)]), INF_SHIFT)
+
+
+def test_infinite_shift_with_a_shift_free_path():
+    score = Score.of([note(0, 48, onset=0), note(1, 55, onset=1), note(2, 60, onset=2),
+                      note(3, 52, onset=2), note(4, 64, onset=3)])
+    assert_matches_oracle(score, INF_SHIFT)
+    assert_matches_oracle(score, INF_DIST)
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_infinite_shift_without_a_shift_free_path_behaves_as_before(held):
+    # F2 exists only at string 6 fret 1 (position 1); G5 only at fret 15 (position >= 12).
+    score = Score.of([note(0, 41, onset=0, dur=2 if held else 1), note(1, 79, onset=1)])
+    assert brute_force(score, G, INF_SHIFT)[0] == math.inf
+    sol = solve(score, G, INF_SHIFT)
+    assert sol == reference_solve(score, INF_SHIFT)
+    # What the old solver does: every step is infinite, so the moment counts as unplayable.
+    # A held note is let go ("held_note") and G5 starts afresh; without one, G5 is dropped and
+    # flagged with the reason why_unplayable gives for notes that do have shapes ("too_wide").
+    unplayable = [(f.reason, f.note_ids) for f in sol.flags if f.kind == "unplayable"]
+    if held:
+        assert unplayable == [("held_note", (1,))] and set(sol.placements) == {0, 1}
+    else:
+        assert unplayable == [("too_wide", (1,))] and set(sol.placements) == {0}
+
+
+@pytest.mark.parametrize("w", [INF_SHIFT, INF_DIST, INF_BARRE],
+                         ids=["inf_shift_count", "inf_shift_dist", "inf_barre_nan"])
+@pytest.mark.parametrize("seed", SEEDS)
+def test_infinite_weights_match_plain_passes_on_random_scores(seed, w):
+    score = random_score(seed)
+    sol = solve(score, G, w)
+    # repr, not ==: with INF_BARRE the old solver's own total_cost is often NaN (NaN != NaN).
+    # Float reprs round-trip, so equal reprs still mean bit-identical results.
+    assert repr(sol) == repr(reference_solve(score, w))
+    if w is INF_BARRE:
+        return  # brute_force assumes no NaN costs; the plain-pass reference above is the oracle
+    cost, spots = brute_force(score, G, w)
+    if cost < math.inf:
+        assert sol.total_cost == cost
+        assert {nid: (p.string, p.fret) for nid, p in sol.placements.items()} == spots
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_step_and_backward_with_infinite_shift_match_plain_loops(seed):
+    from tabsolver.solver import _backward, _Segment, _step
+    rng = random.Random(seed)
+    lay = layers(random_score(seed), G, INF_SHIFT)
+    for (_, prev_shapes, _), (_, shapes, sc) in zip(lay, lay[1:]):
+        if prev_shapes and shapes:
+            prev_costs = [rng.choice(NOISY) for _ in prev_shapes]
+            assert _step(prev_shapes, prev_costs, shapes, sc, INF_SHIFT) == plain_step(
+                prev_shapes, prev_costs, shapes, sc, INF_SHIFT)
+    if all(shapes for _, shapes, _ in lay):
+        seg = _Segment()
+        for m, shapes, sc in lay:
+            seg.append(m, shapes, sc, list(sc), [None] * len(shapes))
+        assert _backward(seg, INF_SHIFT) == plain_backward(seg, INF_SHIFT)
+
+
+@pytest.mark.parametrize("seed", range(10))
+def test_step_and_backward_with_nan_costs_match_plain_loops(seed):
+    # NaN path or shape costs (an infinite weight times zero) are never picked by the plain
+    # loops; the grouped passes must not let one block the other shapes of its group.
+    from tabsolver.solver import _backward, _Segment, _step
+    rng = random.Random(seed)
+    values = NOISY + [math.nan]
+    lay = layers(random_score(seed), G, W)
+    for (_, prev_shapes, _), (_, shapes, sc) in zip(lay, lay[1:]):
+        if prev_shapes and shapes:
+            prev_costs = [rng.choice(values) for _ in prev_shapes]
+            assert _step(prev_shapes, prev_costs, shapes, sc, W) == plain_step(
+                prev_shapes, prev_costs, shapes, sc, W)
+    if all(shapes for _, shapes, _ in lay):
+        seg = _Segment()
+        for m, shapes, _ in lay:
+            sc = [rng.choice(values) for _ in shapes]
+            seg.append(m, shapes, sc, list(sc), [None] * len(shapes))
+        assert repr(_backward(seg, W)) == repr(plain_backward(seg, W))
+
+
 @pytest.mark.parametrize("seed, score, cost, spots", CASES, ids=[f"seed{c[0]}" for c in CASES])
 def test_solver_matches_brute_force(seed, score, cost, spots):
     sol = solve(score, G, W)
-    assert sol.total_cost == pytest.approx(cost, abs=1e-9)
+    # Exact: one segment, so the solver's total is 0.0 + the same forward sums the oracle makes.
+    assert sol.total_cost == cost
     assert {nid: (p.string, p.fret) for nid, p in sol.placements.items()} == spots
     assert not [f for f in sol.flags if f.kind == "unplayable"]
 

@@ -202,7 +202,12 @@ def _start_segment(m: Moment, shapes: list[Shape], shape_costs: list[float]) -> 
 
 
 def _shared_ids(a: list[Shape], b: list[Shape]) -> frozenset[int]:
-    """Note ids present in both moments' shapes (every shape of a moment covers the same notes)."""
+    """Note ids present in both moments' shapes (every shape of a moment covers the same notes).
+
+    Both lists must be non-empty, because the ids are read from their first shapes. That
+    always holds: a segment layer is only built from a non-empty ``shapes_for`` result
+    (``_solve_segments`` tests ``if shapes`` before ``_step`` or ``_start_segment``).
+    """
     return (frozenset(p.note_id for p in a[0].placements)
             & frozenset(p.note_id for p in b[0].placements))
 
@@ -241,14 +246,21 @@ def _step(prev_shapes: list[Shape], prev_costs: list[float], shapes: list[Shape]
       never be the plain loop's answer. Records are few (usually one).
     * Across all candidate records ``s`` takes the lowest sum and, on equal sums, the
       lowest index: the plain loop's rule, applied to a subset known to contain its answer.
-    * Unreachable previous shapes (``pc == inf``) can never win, so they are left out;
-      when nothing is reachable the result is ``inf`` with no predecessor, as before.
+    * The plain loop never picks a candidate whose sum is not below ``inf`` (``inf``,
+      or NaN, which compares false), because ``c < best`` fails against the starting
+      ``best = inf``. So previous shapes with ``pc`` not below ``inf`` are left out, and
+      candidates with an infinite sum are skipped too. That happens when the move
+      itself is infinite, e.g. ``Weights(shift_count=inf)`` meaning "never shift", or
+      when the sum overflows. When nothing is left the result is ``inf`` with no
+      predecessor, as in the plain loop.
     """
     shared = _shared_ids(prev_shapes, shapes)
     # held key -> position -> records [(path cost, index)], costs strictly falling, index rising
     groups: dict[tuple[Placement, ...], dict[int | None, list[tuple[float, int]]]] = {}
     for i, (p, pc) in enumerate(zip(prev_shapes, prev_costs)):
-        if pc == math.inf:
+        # `not <` also drops NaN (an infinite weight times zero in shape_cost): as a record
+        # it would block every later shape of its group, though the plain loop skips it.
+        if not pc < math.inf:
             continue
         records = groups.setdefault(_held_key(p, shared), {}).setdefault(p.position, [])
         if not records or pc < records[-1][0]:
@@ -262,7 +274,9 @@ def _step(prev_shapes: list[Shape], prev_costs: list[float], shapes: list[Shape]
             d = shift_cost(position, s.position, w)
             for pc, i in records:
                 c = pc + d  # same operands, same order as pc + move_cost(p, s, w)
-                # pc and d are finite, so c is too and arg is set before any tie test.
+                if not c < math.inf:
+                    continue  # infinite move (or overflow, or NaN): the plain loop never picks it
+                # c is finite here, so c == best implies an earlier pick and arg is an index.
                 if c < best or (c == best and i < arg):  # on a tie the earlier shape wins
                     best, arg = c, i
         costs.append(best + sc)
@@ -289,8 +303,13 @@ def _backward(seg: _Segment, w: Weights) -> list[list[float]]:
       its group can never give a smaller value. Each group keeps only its *front*: the
       shapes no other member beats on both numbers. Only the minimum value is needed
       (no predecessor), so ties need no tie-break.
-    * Shapes with ``tg == inf`` cannot reach the end and are left out; with nothing
-      left the value is ``inf``, as before.
+    * The plain loop only ever takes a value below ``inf`` (it starts at ``best = inf``
+      and needs ``c < best``). So shapes whose ``tc`` or ``tg`` is not below ``inf`` are
+      left out: either ``tg == inf``, a shape that cannot reach the end, or a NaN from an
+      infinite weight times zero in ``shape_cost``, which would also confuse the sort in
+      ``_front``. An infinite ``d`` (e.g. ``Weights(shift_count=inf)``) gives ``c = inf``,
+      which fails ``c < best`` exactly as in the plain loop. With nothing left the value
+      is ``inf``.
     """
     last = len(seg.moments) - 1
     to_go: list[list[float]] = [[] for _ in seg.moments]
@@ -299,7 +318,7 @@ def _backward(seg: _Segment, w: Weights) -> list[list[float]]:
         shared = _shared_ids(seg.shapes[k], seg.shapes[k + 1])
         members: dict[tuple[Placement, ...], dict[int | None, list[tuple[float, float]]]] = {}
         for t, tc, tg in zip(seg.shapes[k + 1], seg.shape_costs[k + 1], to_go[k + 1]):
-            if tg < math.inf:
+            if tc < math.inf and tg < math.inf:  # also false for NaN
                 members.setdefault(_held_key(t, shared), {}).setdefault(t.position, []).append((tc, tg))
         groups = {key: {pos: _front(pairs) for pos, pairs in by_pos.items()}
                   for key, by_pos in members.items()}
