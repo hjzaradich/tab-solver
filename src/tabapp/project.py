@@ -16,6 +16,8 @@ PROJECT_SUFFIX = ".tabproj"
 _FORMAT = "tabsolver-project"
 _VERSION = 1
 _NOT_A_PROJECT = "not a Tab Solver project file."
+_MAX_ID_DIGITS = 9   # note ids are small; this keeps int() well inside its limits
+_MAX_SPOT = 999      # no instrument has a string or fret anywhere near this
 _TOO_NEW = "made by a newer version of Tab Solver."
 
 
@@ -74,6 +76,7 @@ def load_project(path: Path) -> ProjectData:
     except KeyError:
         raise ValueError(_NOT_A_PROJECT) from None
     if (version < 1 or not isinstance(name, str) or not isinstance(text, str)
+            or not _encodable(name) or not _encodable(text)
             or not _is_int(part) or part < 0
             or not isinstance(instrument, dict) or not isinstance(pins, dict)):
         raise ValueError(_NOT_A_PROJECT)
@@ -82,6 +85,15 @@ def load_project(path: Path) -> ProjectData:
     except ValueError:
         raise ValueError(_NOT_A_PROJECT) from None
     return ProjectData(name, text, config, part, _parse_pins(pins))
+
+
+def _encodable(text: str) -> bool:
+    """False for text with lone surrogates: legal in JSON, but it cannot be written as UTF-8."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _is_int(value: object) -> bool:
@@ -93,11 +105,12 @@ def _parse_pins(pins: dict) -> dict[int, tuple[int, int]]:
     """``{"<id>": [string, fret]}`` as ``{id: (string, fret)}``; ValueError if malformed."""
     result: dict[int, tuple[int, int]] = {}
     for key, spot in pins.items():
-        if not (key.isascii() and key.isdigit()):  # int() would also take " 3" or "+3"
+        # int() would also take " 3" or "+3", and a huge digit string raises Python's own error.
+        if not (key.isascii() and key.isdigit() and len(key) <= _MAX_ID_DIGITS):
             raise ValueError(_NOT_A_PROJECT)
         nid = int(key)
         if (not isinstance(spot, list) or len(spot) != 2
-                or not all(_is_int(x) for x in spot)):
+                or not all(_is_int(x) and 0 <= x <= _MAX_SPOT for x in spot)):
             raise ValueError(_NOT_A_PROJECT)
         result[nid] = (spot[0], spot[1])
     return result

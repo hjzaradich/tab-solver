@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from helpers import mxl_bytes as patched_mxl, xml_note, xml_score
+from helpers import TWO_PART_SCORE, mxl_bytes as patched_mxl, xml_note, xml_score
 
 from tabapp.instrument_config import preset_list
 from tabapp.session import Session, SessionError
@@ -14,19 +14,6 @@ from tabapp.settings import Settings, data_dir
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner"}
-
-TWO_PARTS = """<?xml version="1.0" encoding="UTF-8"?>
-<score-partwise>
-  <part-list>
-    <score-part id="P1"><part-name>Melody</part-name></score-part>
-    <score-part id="P2"><part-name>Bass</part-name></score-part>
-  </part-list>
-  <part id="P1"><measure number="1"><attributes><divisions>1</divisions>
-    <clef><sign>G</sign><line>2</line></clef></attributes>{p1}</measure></part>
-  <part id="P2"><measure number="1"><attributes><divisions>1</divisions>
-    <clef><sign>G</sign><line>2</line></clef></attributes>{p2}</measure></part>
-</score-partwise>"""
-
 
 @pytest.fixture
 def session():
@@ -39,7 +26,7 @@ def session():
 def two_parts(tmp_path):
     # Written an octave up, as guitar music is: E5 sounds E4, E3 sounds E2.
     p = tmp_path / "duet.musicxml"
-    p.write_text(TWO_PARTS.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
     return p
 
 
@@ -539,7 +526,7 @@ def test_unexpected_reader_error_is_a_session_error(session, monkeypatch, caplog
 def test_failed_part_switch_names_the_part(session, tmp_path):
     bad = "<note><pitch><step>H</step><octave>3</octave></pitch><duration>1</duration></note>"
     p = tmp_path / "duet.musicxml"
-    p.write_text(TWO_PARTS.format(p1=xml_note("E", 5), p2=bad), encoding="utf-8")
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("E", 5), p2=bad), encoding="utf-8")
     session.open_path(p)
     session.pin(0, 2, 5)
     before = state(session.view())

@@ -41,7 +41,7 @@ _MUSIC_SUFFIXES = (".musicxml", ".xml", ".mxl")
 _SOURCE = "source.musicxml"      # the normalised copy every re-read uses
 _INCOMING = "incoming.musicxml"  # where a file being opened is checked before it replaces _SOURCE
 EXPORT_FORMATS = ("musicxml", "text", "project")
-_CONFIG_FIELDS =frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
+_CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
 
 
 class SessionError(Exception):
@@ -184,7 +184,8 @@ class Session:
         cfg, part = (project.instrument, project.part) if project else (self._cfg, 0)
         incoming = self._work_dir / _INCOMING
         try:
-            inst = cfg.build()
+            # A plain open keeps the session's instrument, which is already built.
+            inst = cfg.build() if project else self._inst
             to_plain_xml(path, incoming)
             parts = tuple(list_parts(incoming))
             if not parts:
@@ -380,7 +381,7 @@ class Session:
             raise SessionError(f"Unknown export format: {fmt}")
         loaded = self._loaded
         # Only the last suffix goes: "piece.tab.musicxml" -> "piece.tab".
-        stem = Path(loaded.doc.name).stem
+        stem = Path(loaded.doc.name).stem or "untitled"
         source = self._work_dir / _SOURCE
         try:
             if fmt == "musicxml":
@@ -392,7 +393,7 @@ class Session:
                     tmp.unlink(missing_ok=True)
             if fmt == "text":
                 return f"{stem}.tab.txt", self._text_export(loaded).encode("utf-8")
-            data = ProjectData(loaded.doc.name, source.read_text(encoding="utf-8"),
+            data = ProjectData(loaded.doc.name, source.read_bytes().decode("utf-8"),
                                self._cfg, loaded.part, dict(self._pins))
             return f"{stem}{PROJECT_SUFFIX}", project_bytes(data)
         except (OSError, ValueError) as e:

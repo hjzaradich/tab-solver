@@ -78,3 +78,16 @@ def mxl_bytes(score_text: str, *, method: int | None = None, encrypted: bool = F
                 struct.pack_into("<H", data, start + flag_at, flags | 1)
             start = data.find(signature, start + 4)
     return bytes(data)
+
+
+TWO_PART_SCORE = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise>
+  <part-list>
+    <score-part id="P1"><part-name>Melody</part-name></score-part>
+    <score-part id="P2"><part-name>Bass</part-name></score-part>
+  </part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions>
+    <clef><sign>G</sign><line>2</line></clef></attributes>{p1}</measure></part>
+  <part id="P2"><measure number="1"><attributes><divisions>1</divisions>
+    <clef><sign>G</sign><line>2</line></clef></attributes>{p2}</measure></part>
+</score-partwise>"""

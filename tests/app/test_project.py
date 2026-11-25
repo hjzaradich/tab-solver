@@ -78,6 +78,29 @@ def test_rejects_mistyped_values(tmp_path, changes):
         load_project(write(tmp_path, good(**changes)))
 
 
+@pytest.mark.parametrize("field", ["musicxml", "name"])
+def test_rejects_text_that_cannot_be_utf8(tmp_path, field):
+    # A lone surrogate is legal JSON text but cannot be encoded; build the JSON by hand.
+    raw = json.dumps(good()).replace(json.dumps(good()[field]), '"\\ud800"', 1)  # JSON escape: backslash, u, d800
+    assert "\\ud800" in raw
+    with pytest.raises(ValueError, match="not a Tab Solver project"):
+        load_project(write(tmp_path, raw))
+
+
+@pytest.mark.parametrize("pins", [
+    {"1" + "0" * 9: [1, 0]}, {"9" * 5000: [1, 0]}, {"1": [1, 1000]}, {"1": [1000, 1]},
+    {"1": [-1, 0]}, {"1": [1, -1]},
+])
+def test_rejects_out_of_range_pins(tmp_path, pins):
+    with pytest.raises(ValueError, match="not a Tab Solver project"):
+        load_project(write(tmp_path, good(pins=pins)))
+
+
+def test_accepts_boundary_pins(tmp_path):
+    data = load_project(write(tmp_path, good(pins={"999999999": [0, 999], "0": [999, 0]})))
+    assert data.pins == {999999999: (0, 999), 0: (999, 0)}
+
+
 def test_rejects_newer_version(tmp_path):
     with pytest.raises(ValueError, match="newer version"):
         load_project(write(tmp_path, good(version=2)))

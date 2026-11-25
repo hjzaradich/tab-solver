@@ -207,10 +207,9 @@ def test_project_round_trip_through_session(session, tmp_path):
 
 
 def test_project_keeps_the_part(tmp_path):
-    from test_session import TWO_PARTS
-    from helpers import xml_note
+    from helpers import TWO_PART_SCORE, xml_note
     src = tmp_path / "duet.musicxml"
-    src.write_text(TWO_PARTS.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
+    src.write_text(TWO_PART_SCORE.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
     a, b = Session(), Session()
     try:
         a.open_path(src)
@@ -314,3 +313,38 @@ def test_project_uploaded_as_bytes(session, tmp_path):
         assert v["document"]["kind"] == "project"
     finally:
         other.close()
+
+
+def test_empty_document_name_gets_a_stem(session):
+    session.open_path(STUDY, display_name="")
+    assert session.export("text")[0] == "untitled.tab.txt"
+    assert session.export("musicxml")[0] == "untitled.tab.musicxml"
+    assert session.export("project")[0] == "untitled.tabproj"
+
+
+@pytest.mark.parametrize("spot", [[99, 500], [0, 0], [999, 999]])
+# Negative or > 999 values are rejected by load_project (see test_project.py); these are valid but stale.
+def test_project_with_extreme_pins_drops_them(session, tmp_path, spot):
+    session.open_path(STUDY)
+    dst = saved_project(session, tmp_path)
+    edit_project(dst, pins={"0": spot, "5": spot})
+    other = Session()
+    try:
+        v = other.open_path(dst)
+        assert v["pins"] == {} and v["notices"] == ["Removed 2 pins that no longer fit."]
+    finally:
+        other.close()
+
+
+def test_project_keeps_line_endings_of_the_source(tmp_path):
+    src = tmp_path / "crlf.musicxml"
+    text = STUDY.read_bytes().decode("utf-8").replace("\r\n", "\n").replace("\n", "\r\n")
+    src.write_bytes(text.encode("utf-8"))
+    s = Session()
+    try:
+        s.open_path(src)
+        stored = (s._work_dir / "source.musicxml").read_bytes().decode("utf-8")
+        dst = saved_project(s, tmp_path)
+        assert json.loads(dst.read_bytes().decode("utf-8"))["musicxml"] == stored
+    finally:
+        s.close()
