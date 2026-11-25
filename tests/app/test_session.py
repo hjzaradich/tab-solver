@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from helpers import xml_note, xml_score
+from helpers import mxl_bytes as patched_mxl, xml_note, xml_score
 
 from tabapp.instrument_config import preset_list
 from tabapp.session import Session, SessionError
@@ -489,3 +489,87 @@ def test_close_after_open_and_twice(tmp_path):
     s.close()
     s.close()
     assert not d.exists()
+
+
+# --- Fix round 1: remaining unreadable files and input checks ---
+
+STUDY_TEXT = STUDY.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("name, data", [
+    ("deflate64.mxl", patched_mxl(STUDY_TEXT, method=9)),
+    ("locked.mxl", patched_mxl(STUDY_TEXT, encrypted=True)),
+])
+def test_unreadable_zip_members_are_session_errors(session, caplog, name, data):
+    session.open_path(STUDY)
+    before = state(session.view())
+    with pytest.raises(SessionError) as e:
+        session.open_bytes(name, data)
+    assert str(e.value) == f"Cannot open {name}: not a valid compressed MusicXML file."
+    assert any(r.levelno == logging.ERROR and r.exc_info for r in caplog.records)
+    assert state(session.view()) == before
+
+
+def test_unknown_encoding_is_a_session_error(session):
+    data = STUDY_TEXT.replace('encoding="UTF-8"', 'encoding="x-nonexistent"').encode()
+    with pytest.raises(SessionError) as e:
+        session.open_bytes("odd.musicxml", data)
+    assert str(e.value) == "Cannot open odd.musicxml: the file's text encoding is not supported."
+
+
+def test_unexpected_reader_error_is_a_session_error(session, monkeypatch, caplog):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    before = state(session.view())
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("reader bug")
+
+    monkeypatch.setattr("tabapp.session.read_score", broken)
+    caplog.set_level(logging.INFO, logger="tabapp")
+    with pytest.raises(SessionError) as e:
+        session.open_path(STUDY, "other.musicxml")
+    assert str(e.value) == "Cannot open other.musicxml: the file could not be read."
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info[0] is RuntimeError
+    assert state(session.view()) == before
+    assert not (session._work_dir / "incoming.musicxml").exists()
+
+
+def test_failed_part_switch_names_the_part(session, tmp_path):
+    bad = "<note><pitch><step>H</step><octave>3</octave></pitch><duration>1</duration></note>"
+    p = tmp_path / "duet.musicxml"
+    p.write_text(TWO_PARTS.format(p1=xml_note("E", 5), p2=bad), encoding="utf-8")
+    session.open_path(p)
+    session.pin(0, 2, 5)
+    before = state(session.view())
+    with pytest.raises(SessionError) as e:
+        session.set_instrument({"part": 1})
+    assert str(e.value) == "Cannot read part 2 of duet.musicxml: a note has no usable pitch."
+    assert state(session.view()) == before
+
+
+@pytest.mark.parametrize("args", [(True, 2, 5), (0, True, 5), (0, 2, 5.0), (0, "2", 5),
+                                  (1.0, 2, 5), ("0", 2, 5)])
+def test_pin_requires_integers(session, args):
+    session.open_path(STUDY)
+    before = state(session.view())
+    with pytest.raises(SessionError, match=r"^That note cannot be pinned there\.$"):
+        session.pin(*args)
+    assert state(session.view()) == before
+
+
+@pytest.mark.parametrize("note_id", [True, 1.0, "1"])
+def test_unpin_requires_an_integer(session, note_id):
+    session.open_path(STUDY)
+    session.pin(1, 2, 8)
+    with pytest.raises(SessionError, match=r"^That note cannot be pinned there\.$"):
+        session.unpin(note_id)
+    assert session.view()["pins"] == {"1": [2, 8]}
+
+
+def test_score_without_parts(session):
+    data = b'<?xml version="1.0" encoding="UTF-8"?><score-partwise><part-list/></score-partwise>'
+    with pytest.raises(SessionError) as e:
+        session.open_bytes("x.musicxml", data)
+    assert str(e.value) == "Cannot open x.musicxml: the file has no parts."

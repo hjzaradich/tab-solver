@@ -11,6 +11,7 @@ message (callers prefix it with the file name); a missing file stays ``OSError``
 """
 from __future__ import annotations
 
+import re
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ if TYPE_CHECKING:  # only for the annotation: reading MusicXML must not need the
 
 _SEMITONE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 _BAD_MXL = "not a valid compressed MusicXML file"
+# A plain decimal or fraction ("2", "1.5", ".5", "3/4"). No exponents: Fraction("1e1000000000")
+# would compute a gigantic power, so an untrusted file could hang the reader.
+_PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:/\d+)?")
 
 
 def _load_tree(path: Path) -> ET.ElementTree:
@@ -42,6 +46,10 @@ def _load_tree(path: Path) -> ET.ElementTree:
         return ET.parse(path)
     except ET.ParseError:
         raise ValueError("not valid XML") from None
+    except LookupError:
+        # The XML declaration names an encoding Python does not know. (KeyError, also a
+        # LookupError, cannot get here: _load_mxl already turned it into a ValueError.)
+        raise ValueError("the file's text encoding is not supported") from None
 
 
 def _load_mxl(path: Path) -> ET.ElementTree:
@@ -54,8 +62,11 @@ def _load_mxl(path: Path) -> ET.ElementTree:
                 raise ValueError(_BAD_MXL)
             data = z.read(rootfile.get("full-path"))
     # KeyError: a member is missing; zlib.error/EOFError: a damaged member;
+    # NotImplementedError: an unsupported compression method (e.g. deflate64);
+    # RuntimeError: an encrypted member;
     # ParseError: a broken container.xml (a broken score is reported as bad XML below).
-    except (zipfile.BadZipFile, KeyError, zlib.error, EOFError, ET.ParseError):
+    except (zipfile.BadZipFile, KeyError, zlib.error, EOFError, NotImplementedError,
+            RuntimeError, ET.ParseError):
         raise ValueError(_BAD_MXL) from None
     return ET.ElementTree(ET.fromstring(data))
 
@@ -68,8 +79,11 @@ def _text(el: Element, tag: str, default: str | None = None) -> str | None:
 def _number(text: str | None, message: str) -> Fraction:
     """``text`` as an exact number; ``ValueError(message)`` when missing or not a number.
 
-    Fraction, not int: MusicXML allows decimal durations and divisions.
+    Fraction, not int: MusicXML allows decimal durations and divisions. Only plain
+    numbers are accepted (see ``_PLAIN_NUMBER``).
     """
+    if text is None or not _PLAIN_NUMBER.fullmatch(text):
+        raise ValueError(message)
     try:
         return Fraction(text)
     except (TypeError, ValueError, ZeroDivisionError):

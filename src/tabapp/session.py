@@ -16,11 +16,9 @@ import shutil
 import tempfile
 import threading
 import time
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
-from xml.etree.ElementTree import ParseError
 
 from tabsolver.instrument import PRESETS, Instrument
 from tabsolver.musicxml import list_parts, read_score, to_plain_xml, write_tab
@@ -189,15 +187,22 @@ class Session:
             inst = cfg.build()
             to_plain_xml(path, incoming)
             parts = tuple(list_parts(incoming))
+            if not parts:
+                raise ValueError("the file has no parts.")
             if part >= len(parts):
                 raise ValueError(f"This file has no part {part}.")
             score = self._read(incoming, cfg, inst, part)
             pins = _fitting_pins(project.pins, score, inst) if project else {}
             solution, ms = _timed_solve(score, inst, pins)
             os.replace(incoming, self._work_dir / _SOURCE)
-        except (ValueError, OSError, ParseError, zipfile.BadZipFile) as e:
+        except (ValueError, OSError) as e:
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"Cannot open {label or doc.name}: {_reason(e)}") from e
+        except Exception as e:
+            # Defensive: the reader promises ValueError/OSError, but a file the player picked
+            # must never crash the app or leave a half-open document.
+            incoming.unlink(missing_ok=True)
+            raise _wrapped(f"Cannot open {label or doc.name}: the file could not be read.") from e
         self._loaded = _Loaded(doc, parts, part, score, solution, ms)
         self._pins = pins
         if project:
@@ -250,7 +255,7 @@ class Session:
 
             loaded, pins = self._loaded, dict(self._pins)
             if self._loaded is not None:
-                score = self._read(self._work_dir / _SOURCE, cfg, inst, part, self._loaded.doc.name)
+                score = self._reread(cfg, inst, part)
                 if part != self._loaded.part:
                     pins = {}  # note ids belong to a part, so no pin carries over
                 else:
@@ -311,6 +316,7 @@ class Session:
     def pin(self, note_id: int, string: int, fret: int) -> dict:
         """Force a note onto ``(string, fret)`` and re-solve."""
         with self._lock:
+            _check_pin_input(note_id, string, fret)
             if self._loaded is None:
                 raise SessionError("Open a piece first.")
             try:
@@ -326,6 +332,7 @@ class Session:
     def unpin(self, note_id: int) -> dict:
         """Let the solver choose for this note again; unpinning an unpinned note is a no-op."""
         with self._lock:
+            _check_pin_input(note_id)
             if self._loaded is not None and note_id in self._pins:
                 self._resolve({k: v for k, v in self._pins.items() if k != note_id})
                 log.info("unpinned note %d", note_id)
@@ -402,20 +409,21 @@ class Session:
 
     # --- Shared helpers ---
 
-    def _read(self, source: Path, cfg: InstrumentConfig, inst: Instrument, part: int,
-              name: str | None = None) -> Score:
-        """Read ``part`` of ``source`` the way ``cfg``/``inst`` say.
+    def _read(self, source: Path, cfg: InstrumentConfig, inst: Instrument, part: int) -> Score:
+        """Read ``part`` of ``source`` the way ``cfg``/``inst`` say; errors go to the caller."""
+        return read_score(source, part=part, octave_shift=cfg.octave_shift,
+                          default_octave_shift=inst.written_octave_shift)
 
-        With ``name``, a failure becomes a SessionError about that document (a re-read);
-        without, errors propagate to the caller that wraps them (an open).
-        """
+    def _reread(self, cfg: InstrumentConfig, inst: Instrument, part: int) -> Score:
+        """Read ``part`` of the open document again; any failure is a SessionError naming the part."""
+        # The player sees parts numbered from 1; the index is 0-based.
+        message = f"Cannot read part {part + 1} of {self._loaded.doc.name}"
         try:
-            return read_score(source, part=part, octave_shift=cfg.octave_shift,
-                              default_octave_shift=inst.written_octave_shift)
+            return self._read(self._work_dir / _SOURCE, cfg, inst, part)
         except (ValueError, OSError) as e:
-            if name is None:
-                raise
-            raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
+            raise _wrapped(f"{message}: {_reason(e)}") from e
+        except Exception as e:  # defensive, as in _load_music
+            raise _wrapped(f"{message}: the file could not be read.") from e
 
     def close(self) -> None:
         """Remove the work folder. Safe to call twice."""
@@ -433,6 +441,12 @@ def _initial_instrument(saved: dict | None) -> tuple[InstrumentConfig, Instrumen
             log.warning("saved instrument %r is unusable; using the default", saved)
     cfg = InstrumentConfig()
     return cfg, cfg.build()
+
+
+def _check_pin_input(*values: object) -> None:
+    """Pin arguments must be real ints: True == 1 and 1.0 == 1 would otherwise pick a note."""
+    if not all(type(v) is int for v in values):
+        raise SessionError("That note cannot be pinned there.")
 
 
 def _fitting_pins(pins: Pins, score: Score, inst: Instrument) -> Pins:
@@ -453,11 +467,9 @@ def _reason(e: BaseException) -> str:
     """The player-facing reason a file could not be opened."""
     if isinstance(e, FileNotFoundError):
         return "the file does not exist."
-    if isinstance(e, (ParseError, zipfile.BadZipFile)):
-        return "the file is not valid MusicXML."
     if isinstance(e, OSError):
         return "the file could not be read."
-    text = str(e).strip() or "the file is not valid MusicXML"
+    text = str(e).strip() or "the file could not be read"
     return text if text.endswith(".") else text + "."
 
 

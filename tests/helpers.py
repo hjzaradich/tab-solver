@@ -1,4 +1,7 @@
 """Small builders shared by the solver tests."""
+import io
+import struct
+import zipfile
 from fractions import Fraction
 
 from tabsolver.score import Note, Score
@@ -50,3 +53,28 @@ def xml_score(measures: list[str], attributes: str = "<divisions>1</divisions>")
         out.append(f'<measure number="{i}">{attrs}{body}</measure>')
     out.append("</part></score-partwise>")
     return "".join(out)
+
+
+def mxl_bytes(score_text: str, *, method: int | None = None, encrypted: bool = False) -> bytes:
+    """A stored (uncompressed) .mxl holding ``score_text`` as score.xml.
+
+    ``method`` overwrites every member's compression-method field (9 = deflate64, which
+    zipfile cannot read); ``encrypted`` sets every member's "encrypted" flag bit.
+    """
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("META-INF/container.xml",
+                   '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+        z.writestr("score.xml", score_text)
+    data = bytearray(buf.getvalue())
+    # (signature, offset of the flag bits, offset of the compression method) per header kind.
+    for signature, flag_at, method_at in ((b"PK\x03\x04", 6, 8), (b"PK\x01\x02", 8, 10)):
+        start = data.find(signature)
+        while start != -1:
+            if method is not None:
+                struct.pack_into("<H", data, start + method_at, method)
+            if encrypted:
+                flags = struct.unpack_from("<H", data, start + flag_at)[0]
+                struct.pack_into("<H", data, start + flag_at, flags | 1)
+            start = data.find(signature, start + 4)
+    return bytes(data)

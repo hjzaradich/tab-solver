@@ -2,7 +2,7 @@ import zipfile
 import xml.etree.ElementTree as ET
 from fractions import Fraction
 import pytest
-from helpers import xml_note as n, xml_score
+from helpers import mxl_bytes, xml_note as n, xml_score
 from tabsolver.musicxml import _tie_chains, read_score
 
 def load(tmp_path, text, **kw):
@@ -161,6 +161,40 @@ def test_unusable_transpose(tmp_path):
     attrs = "<divisions>1</divisions><transpose><chromatic>up</chromatic></transpose>"
     with pytest.raises(ValueError, match="^a <transpose> has no usable number$"):
         load(tmp_path, xml_score([n("C", 4)], attrs))
+
+@pytest.mark.parametrize("kw", [{"method": 9}, {"encrypted": True}], ids=["deflate64", "encrypted"])
+def test_unreadable_zip_members(tmp_path, kw):
+    p = tmp_path / "s.mxl"
+    p.write_bytes(mxl_bytes(xml_score([n("C", 4)]), **kw))
+    with pytest.raises(ValueError, match="^not a valid compressed MusicXML file$"):
+        read_score(p)
+
+def test_unknown_declared_encoding(tmp_path):
+    p = tmp_path / "s.musicxml"
+    p.write_bytes(xml_score([n("C", 4)]).replace('encoding="UTF-8"', 'encoding="x-nonexistent"').encode())
+    with pytest.raises(ValueError, match="^the file's text encoding is not supported$"):
+        read_score(p)
+
+def test_unknown_declared_encoding_inside_mxl(tmp_path):
+    p = tmp_path / "s.mxl"
+    p.write_bytes(mxl_bytes(xml_score([n("C", 4)]).replace('encoding="UTF-8"', 'encoding="x-nonexistent"')))
+    with pytest.raises(ValueError, match="^the file's text encoding is not supported$"):
+        read_score(p)
+
+@pytest.mark.parametrize("divisions", ["1e9", "1E2", "1e1000000000", "1_000", "nan", "inf"])
+def test_divisions_must_be_plain_numbers(tmp_path, divisions):
+    # An exponent would let a file make Python compute a gigantic power (an effective hang).
+    with pytest.raises(ValueError, match="^<divisions> is not a usable number$"):
+        load(tmp_path, xml_score([n("C", 4)], f"<divisions>{divisions}</divisions>"))
+
+def test_durations_must_be_plain_numbers(tmp_path):
+    body = "<note><pitch><step>C</step><octave>4</octave></pitch><duration>1e1000000000</duration></note>"
+    with pytest.raises(ValueError, match="^a note has no usable duration$"):
+        load(tmp_path, xml_score([body]))
+
+def test_decimal_and_fraction_numbers_still_read(tmp_path):
+    s = load(tmp_path, xml_score([n("C", 4, dur="1.5") + n("D", 4, dur="+.5")], "<divisions>1.0</divisions>"))
+    assert [(x.onset, x.duration) for x in s.notes] == [(0, Fraction(3, 2)), (Fraction(3, 2), Fraction(1, 2))]
 
 def test_missing_file_stays_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
