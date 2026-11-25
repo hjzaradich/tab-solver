@@ -1,0 +1,491 @@
+import io
+import json
+import logging
+import threading
+import zipfile
+from pathlib import Path
+
+import pytest
+from helpers import xml_note, xml_score
+
+from tabapp.instrument_config import preset_list
+from tabapp.session import Session, SessionError
+from tabapp.settings import Settings, data_dir
+
+STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
+VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner"}
+
+TWO_PARTS = """<?xml version="1.0" encoding="UTF-8"?>
+<score-partwise>
+  <part-list>
+    <score-part id="P1"><part-name>Melody</part-name></score-part>
+    <score-part id="P2"><part-name>Bass</part-name></score-part>
+  </part-list>
+  <part id="P1"><measure number="1"><attributes><divisions>1</divisions>
+    <clef><sign>G</sign><line>2</line></clef></attributes>{p1}</measure></part>
+  <part id="P2"><measure number="1"><attributes><divisions>1</divisions>
+    <clef><sign>G</sign><line>2</line></clef></attributes>{p2}</measure></part>
+</score-partwise>"""
+
+
+@pytest.fixture
+def session():
+    s = Session()
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def two_parts(tmp_path):
+    # Written an octave up, as guitar music is: E5 sounds E4, E3 sounds E2.
+    p = tmp_path / "duet.musicxml"
+    p.write_text(TWO_PARTS.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
+    return p
+
+
+def mxl_bytes(text):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("META-INF/container.xml",
+                   '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+        z.writestr("score.xml", text)
+    return buf.getvalue()
+
+
+def first_note(v):
+    return v["score"]["moments"][0]["notes"][0]
+
+
+def settings_bytes():
+    path = data_dir() / "settings.json"
+    return path.read_bytes() if path.exists() else None
+
+
+def state(v):
+    """Everything in a view except the one-shot notices and the solve timing."""
+    v = json.loads(json.dumps(v))
+    v.pop("notices")
+    if v["score"]:
+        v["score"]["stats"].pop("solve_ms")
+    return v
+
+
+# --- The empty session ---
+
+def test_empty_session_view(session):
+    v = session.view()
+    assert set(v) == VIEW_KEYS
+    assert v["document"] is None and v["score"] is None
+    assert v["instrument"]["preset"] == "guitar" and v["instrument"]["string_count"] == 6
+    assert [p["id"] for p in v["presets"]][0] == "guitar"
+    assert v["presets"] == preset_list()
+    assert v["app"] == {"version": "0.1.0"}
+    assert v["pins"] == {} and v["notices"] == []
+    assert v["scan"] == {"state": "idle", "message": "", "file": ""}
+    assert v["scanner"] == {"path": "", "found": False, "download_url": ""}
+
+
+def test_instrument_view(session):
+    inst = session.view()["instrument"]
+    assert inst == {"preset": "guitar", "tuning": "E2 A2 D3 G3 B3 E4", "frets": 19, "capo": 0,
+                    "open_reach": 5, "barre_reach": 4, "octave_shift": None,
+                    "name": "guitar", "tuning_text": "E2 A2 D3 G3 B3 E4", "string_count": 6}
+
+
+def test_view_is_json_serialisable(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    v = session.view()
+    assert json.loads(json.dumps(v)) == v
+
+
+# --- Opening ---
+
+def test_open_study(session):
+    v = session.open_path(STUDY)
+    assert v["document"] == {"name": "study.musicxml", "kind": "musicxml", "parts": v["document"]["parts"],
+                             "part": 0, "has_original": False}
+    assert v["document"]["parts"] == ["Guitar"]
+    assert v["score"]["stats"]["notes"] == 15 and v["score"]["stats"]["placed"] == 15
+    assert [f["message"] for f in v["score"]["flags"] if f["kind"] == "unplayable"] == [
+        "F would have to be let go to play B"]
+    solve_ms = v["score"]["stats"]["solve_ms"]
+    assert isinstance(solve_ms, int) and solve_ms >= 0
+
+
+def test_open_reads_from_a_plain_copy_in_the_work_dir(session):
+    session.open_bytes("piece.mxl", mxl_bytes(STUDY.read_text(encoding="utf-8")))
+    source = session._work_dir / "source.musicxml"
+    assert source.read_bytes().startswith(b"<?xml")
+    assert not zipfile.is_zipfile(source)
+
+
+def test_open_path_accepts_xml_and_upper_case_suffixes(session, tmp_path):
+    for name in ("a.xml", "B.MusicXML"):
+        p = tmp_path / name
+        p.write_bytes(STUDY.read_bytes())
+        assert session.open_path(p)["document"]["name"] == name
+
+
+def test_open_path_display_name(session):
+    assert session.open_path(STUDY, "My piece")["document"]["name"] == "My piece"
+
+
+def test_open_bytes_mxl_with_unicode_name(session):
+    data = mxl_bytes(STUDY.read_text(encoding="utf-8"))
+    v = session.open_bytes("Canción (1).mxl", data)
+    assert v["document"]["name"] == "Canción (1).mxl"
+    assert v["score"]["stats"]["notes"] == 15
+    # No user-supplied text reaches the file system.
+    assert [p.name for p in (session._work_dir / "upload").iterdir()] == ["upload.mxl"]
+
+
+def test_open_bytes_unsupported_writes_nothing(session):
+    with pytest.raises(SessionError, match=r"^Cannot open a\.docx: this file type is not supported\.$"):
+        session.open_bytes("a.docx", b"x")
+    assert not (session._work_dir / "upload").exists()
+
+
+def test_open_clears_pins_selects_part_0_and_keeps_instrument(session, two_parts):
+    session.set_instrument({"open_reach": 6})
+    session.open_path(two_parts)
+    session.set_instrument({"part": 1})
+    session.pin(0, 6, 0)
+    v = session.open_path(STUDY)
+    assert v["pins"] == {} and v["document"]["part"] == 0
+    assert v["instrument"]["open_reach"] == 6
+
+
+def test_unreadable_file_keeps_previous_document(session, tmp_path):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    before = state(session.view())
+    for name, data in [("notes.musicxml", b"hello"), ("x.mxl", b"not a zip"), ("t.musicxml", b"<score-timewise/>")]:
+        with pytest.raises(SessionError, match="Cannot open"):
+            session.open_bytes(name, data)
+    with pytest.raises(SessionError, match="not supported"):
+        session.open_bytes("a.docx", b"x")
+    with pytest.raises(SessionError, match="does not exist"):
+        session.open_path(tmp_path / "gone.musicxml")
+    assert session.view()["document"]["name"] == "study.musicxml"
+    assert state(session.view()) == before
+    # The work copy is still the study, so a later re-read still works.
+    assert session.set_instrument({"open_reach": 6})["score"]["stats"]["notes"] == 15
+
+
+@pytest.mark.parametrize("name, data, message", [
+    ("notes.musicxml", b"hello", "Cannot open notes.musicxml: not valid XML."),
+    ("x.mxl", b"not a zip", "Cannot open x.mxl: not a valid compressed MusicXML file."),
+    ("t.musicxml", b"<score-timewise/>",
+     "Cannot open t.musicxml: score-timewise MusicXML is not supported; export as score-partwise."),
+])
+def test_open_error_messages(session, name, data, message):
+    with pytest.raises(SessionError) as e:
+        session.open_bytes(name, data)
+    assert str(e.value) == message
+
+
+def test_missing_file_message(session, tmp_path):
+    with pytest.raises(SessionError) as e:
+        session.open_path(tmp_path / "gone.musicxml")
+    assert str(e.value) == "Cannot open gone.musicxml: the file does not exist."
+
+
+def test_open_sample(session):
+    v = session.open_sample()
+    assert v["document"]["name"] == "Sample study.musicxml"
+    assert v["score"]["stats"]["notes"] == 15
+
+
+# --- Pins ---
+
+def test_pin_and_unpin(session):
+    session.open_path(STUDY)
+    v = session.pin(0, 2, 5)
+    assert v["pins"] == {"0": [2, 5]}
+    n = first_note(v)
+    assert (n["string"], n["fret"], n["pinned"]) == (2, 5, True)
+    v = session.unpin(0)
+    assert v["pins"] == {} and first_note(v)["pinned"] is False
+    assert (first_note(v)["string"], first_note(v)["fret"]) == (1, 0)
+
+
+def test_unpin_of_unpinned_note_is_not_an_error(session):
+    session.open_path(STUDY)
+    assert session.unpin(3)["pins"] == {}
+
+
+def test_clear_pins(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    session.pin(1, 2, 8)
+    assert session.view()["pins"] == {"0": [2, 5], "1": [2, 8]}
+    v = session.clear_pins()
+    assert v["pins"] == {} and first_note(v)["pinned"] is False
+
+
+def test_unpin_and_clear_without_document(session):
+    before = session.view()
+    assert session.unpin(0) == before
+    assert session.clear_pins() == before
+
+
+def test_bad_pins(session):
+    with pytest.raises(SessionError, match=r"^Open a piece first\.$"):
+        session.pin(0, 1, 0)
+    session.open_path(STUDY)
+    with pytest.raises(SessionError, match=r"^That note is not in this piece\.$"):
+        session.pin(999, 1, 0)
+    with pytest.raises(SessionError, match=r"^That note cannot be played on string 1, fret 3\.$"):
+        session.pin(0, 1, 3)
+
+
+def test_failed_pin_changes_nothing(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    before = state(session.view())
+    with pytest.raises(SessionError):
+        session.pin(1, 1, 0)
+    assert state(session.view()) == before
+
+
+# --- Instrument ---
+
+def test_instrument_change_drops_stale_pins(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)                       # E4 on string 2 fret 5
+    v = session.set_instrument({"capo": 7})    # string 2 with capo 7 starts at F#4: the pin no longer exists
+    assert v["pins"] == {} and v["notices"] == ["Removed 1 pin that no longer fits."]
+    assert session.view()["notices"] == []     # one-shot
+
+
+def test_instrument_change_drops_several_pins(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    session.pin(1, 1, 3)                       # G4 on string 1: gone with capo 7
+    v = session.set_instrument({"capo": 7})
+    assert v["pins"] == {} and v["notices"] == ["Removed 2 pins that no longer fit."]
+
+
+def test_instrument_change_keeps_pins_that_fit(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    v = session.set_instrument({"open_reach": 6})
+    assert v["pins"] == {"0": [2, 5]} and v["notices"] == []
+    assert first_note(v)["pinned"] is True
+
+
+def test_notices_are_one_shot(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    assert session.set_instrument({"capo": 7})["notices"] == ["Removed 1 pin that no longer fits."]
+    assert session.set_instrument({"capo": 0})["notices"] == []
+    assert session.pin(0, 2, 5)["notices"] == []
+    assert session.view()["notices"] == []
+
+
+def test_notice_is_returned_once_by_the_next_view(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    with session._lock:
+        # A command's own result normally carries the notice; read it through view() instead.
+        session._notices.append("Removed 1 pin that no longer fits.")
+    assert session.view()["notices"] == ["Removed 1 pin that no longer fits."]
+    assert session.view()["notices"] == []
+
+
+def test_set_instrument_preset_resets_numbers(session):
+    v = session.set_instrument({"preset": "bass-4"})
+    assert (v["instrument"]["frets"], v["instrument"]["open_reach"], v["instrument"]["string_count"]) == (20, 4, 4)
+    assert v["instrument"]["barre_reach"] == 3 and v["instrument"]["name"] == "bass-4"
+    assert v["instrument"]["tuning_text"] == "E1 A1 D2 G2"
+
+
+def test_set_instrument_preset_with_overrides(session):
+    session.set_instrument({"capo": 2})
+    v = session.set_instrument({"preset": "bass-4", "frets": 24})
+    assert (v["instrument"]["frets"], v["instrument"]["open_reach"], v["instrument"]["capo"]) == (24, 4, 2)
+
+
+def test_same_preset_keeps_numbers(session):
+    session.set_instrument({"frets": 22})
+    assert session.set_instrument({"preset": "guitar"})["instrument"]["frets"] == 22
+
+
+def test_switch_to_custom_starts_from_the_instrument_on_screen(session):
+    session.set_instrument({"preset": "guitar-drop-d"})
+    v = session.set_instrument({"preset": None})
+    inst = v["instrument"]
+    assert inst["preset"] is None and inst["name"] == "custom"
+    assert inst["tuning"] == "D2 A2 D3 G3 B3 E4" and inst["tuning_text"] == "D2 A2 D3 G3 B3 E4"
+    v = session.set_instrument({"tuning": "C2 G2 D3 G3 B3 D4"})
+    assert v["instrument"]["tuning_text"] == "C2 G2 D3 G3 B3 D4"
+
+
+def test_switch_to_custom_with_a_tuning(session):
+    v = session.set_instrument({"preset": None, "tuning": "G2 D3 G3 B3 D4"})
+    assert v["instrument"]["string_count"] == 5
+
+
+@pytest.mark.parametrize("data, message", [
+    ({"capo": 99}, "capo must be between 0 and frets - 1"),
+    ({"frets": "x"}, "frets must be a whole number"),
+    ({"preset": "banjo"}, "Unknown instrument: banjo"),
+    ({"preset": None, "tuning": "X9"}, "not a pitch name: 'X9'"),
+])
+def test_set_instrument_rejects_bad_values(session, data, message):
+    with pytest.raises(SessionError) as e:
+        session.set_instrument(data)
+    assert str(e.value) == message
+    assert session.view()["instrument"]["capo"] == 0
+    assert session.view()["instrument"]["preset"] == "guitar"
+
+
+def test_failed_set_instrument_changes_nothing(session):
+    session.set_instrument({"open_reach": 6})
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    before, saved = state(session.view()), settings_bytes()
+    for data in ({"capo": 99}, {"preset": "banjo", "capo": 3}, {"part": 5}, {"capo": 3, "part": 2}):
+        with pytest.raises(SessionError):
+            session.set_instrument(data)
+    assert state(session.view()) == before
+    assert settings_bytes() == saved
+
+
+def test_instrument_is_remembered(tmp_path):
+    s = Session()
+    s.set_instrument({"preset": "bass-5"})
+    s.close()
+    assert json.loads((data_dir() / "settings.json").read_text(encoding="utf-8"))["instrument"]["preset"] == "bass-5"
+    s2 = Session()
+    try:
+        assert s2.view()["instrument"]["preset"] == "bass-5"
+    finally:
+        s2.close()
+
+
+def test_session_uses_given_settings(tmp_path):
+    settings = Settings(instrument={"preset": "bass-4", "frets": 20, "open_reach": 4, "barre_reach": 3})
+    s = Session(settings, work_dir=tmp_path / "work")
+    try:
+        assert s.view()["instrument"]["name"] == "bass-4"
+        assert s._work_dir == tmp_path / "work"
+        s.set_instrument({"capo": 1})
+        assert settings.instrument["capo"] == 1
+        assert Settings.load().instrument["capo"] == 1
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("saved", [{"preset": "banjo"}, {"capo": "x"}, {"capo": 50}])
+def test_unusable_saved_instrument_falls_back_to_default(saved):
+    s = Session(Settings(instrument=saved))
+    try:
+        inst = s.view()["instrument"]
+        assert (inst["preset"], inst["capo"], inst["frets"]) == ("guitar", 0, 19)
+    finally:
+        s.close()
+
+
+def test_octave_shift_override(session):
+    v = session.open_path(STUDY)
+    assert first_note(v)["name"] == "E4"       # auto: guitar reads an octave down
+    v = session.set_instrument({"octave_shift": 0})
+    assert first_note(v)["name"] == "E5"
+    v = session.set_instrument({"octave_shift": None})
+    assert first_note(v)["name"] == "E4"
+
+
+def test_changing_part_rereads_and_clears_pins(session, two_parts):
+    v = session.open_path(two_parts)
+    assert v["document"]["parts"] == ["Melody", "Bass"]
+    session.pin(0, 2, 5)
+    v = session.set_instrument({"part": 1})
+    assert v["document"]["part"] == 1 and v["pins"] == {}
+    assert first_note(v)["name"] == "E2"
+    with pytest.raises(SessionError, match=r"^This file has no part 5\.$"):
+        session.set_instrument({"part": 5})
+
+
+def test_part_change_reports_dropped_pins(session, two_parts):
+    session.open_path(two_parts)
+    session.pin(0, 2, 5)
+    v = session.set_instrument({"part": 1})
+    assert v["notices"] == ["Removed 1 pin that no longer fits."]
+
+
+def test_part_without_document(session):
+    with pytest.raises(SessionError, match=r"^This file has no part 1\.$"):
+        session.set_instrument({"part": 1})
+
+
+# --- Logging, threads, cleanup ---
+
+def test_commands_are_logged(session, caplog):
+    caplog.set_level(logging.INFO, logger="tabapp")
+    session.open_path(STUDY)
+    session.set_instrument({"open_reach": 6})
+    session.pin(0, 2, 5)
+    messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert messages[0].startswith("opened study.musicxml: 15 notes, 2 flags, solved in ")
+    assert messages[0].endswith(" ms")
+    assert "instrument changed" in messages and "pinned note 0" in messages
+
+
+def test_wrapped_errors_are_logged_with_traceback(session, caplog):
+    caplog.set_level(logging.INFO, logger="tabapp")
+    with pytest.raises(SessionError):
+        session.open_bytes("notes.musicxml", b"hello")
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is not None
+
+
+def test_two_threads_issuing_commands(session):
+    session.open_path(STUDY)
+    unexpected = []
+
+    def pins():
+        for _ in range(15):
+            try:
+                session.pin(0, 2, 5)
+                session.unpin(0)
+            except SessionError:
+                pass            # the other thread may have moved the capo
+            except Exception as e:  # pragma: no cover - the failure being tested for
+                unexpected.append(e)
+
+    def capo():
+        for i in range(15):
+            try:
+                session.set_instrument({"capo": i % 2})
+                session.view()
+            except Exception as e:  # pragma: no cover
+                unexpected.append(e)
+
+    threads = [threading.Thread(target=pins), threading.Thread(target=capo)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert unexpected == []
+    v = session.view()
+    assert v["score"]["stats"]["notes"] == 15 and v["instrument"]["capo"] == 0
+    assert v["pins"] in ({}, {"0": [2, 5]})
+
+
+def test_close_removes_work_dir(tmp_path):
+    s = Session()
+    d = s._work_dir
+    assert d.exists() and d.parent == tmp_path / "temp" and d.name.startswith("tabsolver-")
+    s.close()
+    assert not d.exists()
+
+
+def test_close_after_open_and_twice(tmp_path):
+    s = Session()
+    s.open_bytes("piece.mxl", mxl_bytes(STUDY.read_text(encoding="utf-8")))
+    d = s._work_dir
+    s.close()
+    s.close()
+    assert not d.exists()

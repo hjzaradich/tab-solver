@@ -27,5 +27,5 @@ where = ["src"]
 tabapp = ["web/*", "samples/*"]
 
 [tool.pytest.ini_options]
-pythonpath = ["src"]
+pythonpath = ["src", "tests"]
 testpaths = ["tests"]

@@ -1,0 +1,374 @@
+"""The app's state and the commands that change it: ``Session`` IS the app.
+
+A session holds the instrument, the open document (a plain-XML copy in a private
+work folder), the solved score and the player's pins. Every public method takes
+one lock, computes the new state completely, and only then swaps it in, so a
+command that fails leaves everything as it was. What the page shows is built by
+``view()``; the score part of it comes from ``viewmodel``.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import logging
+import os
+import shutil
+import tempfile
+import threading
+import time
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+from xml.etree.ElementTree import ParseError
+
+from tabsolver.instrument import PRESETS, Instrument
+from tabsolver.musicxml import list_parts, read_score, to_plain_xml
+from tabsolver.score import Score
+from tabsolver.solver import Solution, solve
+
+from tabapp import __version__
+from tabapp.instrument_config import InstrumentConfig, preset_list
+from tabapp.resources import sample_path
+from tabapp.settings import Settings
+from tabapp.viewmodel import build_score_view
+
+log = logging.getLogger("tabapp")
+
+Pins = dict[int, tuple[int, int]]  # note id -> (string, fret)
+
+_MUSIC_SUFFIXES = (".musicxml", ".xml", ".mxl")
+_SOURCE = "source.musicxml"      # the normalised copy every re-read uses
+_INCOMING = "incoming.musicxml"  # where a file being opened is checked before it replaces _SOURCE
+_CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
+
+
+class SessionError(Exception):
+    """A command failed; the message is written for the player and is safe to show."""
+
+
+@dataclass(frozen=True)
+class _Document:
+    """What the open document is, as opposed to what was computed from it."""
+
+    kind: str                     # "musicxml" (later tasks add projects and scans)
+    name: str                     # display name, never used as a file name
+    original: Path | None = None  # e.g. the scanned image a score came from
+
+
+@dataclass(frozen=True)
+class _Loaded:
+    """The open document and everything computed from it; replaced whole, never edited."""
+
+    doc: _Document
+    parts: tuple[str, ...]
+    part: int
+    score: Score
+    solution: Solution
+    solve_ms: int
+
+
+class Session:
+    """The whole app state behind one lock. Every command returns the new ``view()``."""
+
+    def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None) -> None:
+        """Start from ``settings`` (default: ``Settings.load()``) with an empty document.
+
+        ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
+        opened files; ``close()`` removes it.
+        """
+        self._lock = threading.RLock()
+        self._settings = settings if settings is not None else Settings.load()
+        self._cfg, self._inst = _initial_instrument(self._settings.instrument)
+        if work_dir is None:
+            self._work_dir = Path(tempfile.mkdtemp(prefix="tabsolver-"))
+        else:
+            self._work_dir = Path(work_dir)
+            self._work_dir.mkdir(parents=True, exist_ok=True)
+        self._loaded: _Loaded | None = None
+        self._pins: Pins = {}
+        self._notices: list[str] = []
+
+    # --- Reading ---
+
+    def view(self) -> dict:
+        """Everything the page shows. Pending notices are returned once, then cleared."""
+        with self._lock:
+            notices, self._notices = self._notices, []
+            return {
+                "app": {"version": __version__},
+                "document": self._document_view(),
+                "instrument": {
+                    **self._cfg.to_dict(),
+                    "name": self._inst.name,
+                    "tuning_text": self._cfg.tuning_text(),
+                    "string_count": len(self._inst.open_strings),
+                },
+                "presets": preset_list(),
+                "score": self._score_view(),
+                "pins": {str(nid): list(spot) for nid, spot in sorted(self._pins.items())},
+                "notices": notices,
+                # Placeholders until scanning exists (Task 5).
+                "scan": {"state": "idle", "message": "", "file": ""},
+                "scanner": {"path": "", "found": False, "download_url": ""},
+            }
+
+    def _document_view(self) -> dict | None:
+        if self._loaded is None:
+            return None
+        doc = self._loaded.doc
+        return {"name": doc.name, "kind": doc.kind, "parts": list(self._loaded.parts),
+                "part": self._loaded.part, "has_original": doc.original is not None}
+
+    def _score_view(self) -> dict | None:
+        if self._loaded is None:
+            return None
+        score = build_score_view(self._loaded.score, self._loaded.solution, self._inst, self._pins)
+        score["stats"]["solve_ms"] = self._loaded.solve_ms
+        return score
+
+    # --- Opening ---
+
+    def open_path(self, path: Path, display_name: str | None = None) -> dict:
+        """Open a file as the current document; all-or-nothing.
+
+        ``display_name`` (default: the file's name) is what the page shows.
+        """
+        with self._lock:
+            path = Path(path)
+            self._open_file(path, display_name if display_name is not None else path.name)
+            return self.view()
+
+    def open_bytes(self, name: str, data: bytes) -> dict:
+        """Open uploaded file contents; ``name`` is shown but never reaches the file system."""
+        with self._lock:
+            suffix = Path(name).suffix.lower()
+            # Only a known suffix is used in the file name, so no player text reaches the disk.
+            self._check_supported(suffix, name)
+            target = self._work_dir / "upload" / f"upload{suffix}"
+            try:
+                target.parent.mkdir(exist_ok=True)
+                target.write_bytes(data)
+            except OSError as e:
+                raise _wrapped(f"Cannot open {name}: the file could not be read.") from e
+            return self.open_path(target, display_name=name)
+
+    def open_sample(self) -> dict:
+        """Open the bundled sample piece."""
+        return self.open_path(sample_path(), "Sample study.musicxml")
+
+    def _check_supported(self, suffix: str, name: str) -> None:
+        if suffix not in _MUSIC_SUFFIXES:
+            raise SessionError(f"Cannot open {name}: this file type is not supported.")
+
+    def _open_file(self, path: Path, name: str) -> None:
+        """Dispatch on the lower-cased suffix (later tasks add projects and scans here)."""
+        suffix = path.suffix.lower()
+        self._check_supported(suffix, name)
+        self._load_music(path, _Document(kind="musicxml", name=name))
+
+    def _load_music(self, path: Path, doc: _Document) -> None:
+        """Make the MusicXML file at ``path`` the current document, keeping the instrument.
+
+        The file is copied to plain XML, its parts listed and part 0 read and solved
+        before anything changes; any failure raises ``SessionError`` and changes nothing.
+        """
+        incoming = self._work_dir / _INCOMING
+        try:
+            to_plain_xml(path, incoming)
+            parts = tuple(list_parts(incoming))
+            score = self._read(incoming, self._cfg, self._inst, 0)
+            solution, ms = _timed_solve(score, self._inst, {})
+            os.replace(incoming, self._work_dir / _SOURCE)
+        except (ValueError, OSError, ParseError, zipfile.BadZipFile) as e:
+            incoming.unlink(missing_ok=True)
+            raise _wrapped(f"Cannot open {doc.name}: {_reason(e)}") from e
+        self._loaded = _Loaded(doc, parts, 0, score, solution, ms)
+        self._pins = {}
+        log.info("opened %s: %d notes, %d flags, solved in %d ms",
+                 doc.name, len(score.notes), len(solution.flags), ms)
+
+    # --- Instrument ---
+
+    def set_instrument(self, data: Mapping[str, object]) -> dict:
+        """Change instrument fields and/or the part; missing fields keep their value.
+
+        Re-reads and re-solves the open document, drops pins that no longer fit (all of
+        them when the part changes), and saves the accepted instrument in the settings.
+        """
+        with self._lock:
+            cfg = self._merged_config(data)
+            try:
+                inst = cfg.build()
+            except ValueError as e:
+                raise _wrapped(str(e)) from e
+            part = self._requested_part(data)
+
+            loaded, pins = self._loaded, dict(self._pins)
+            if self._loaded is not None:
+                score = self._read(self._work_dir / _SOURCE, cfg, inst, part, self._loaded.doc.name)
+                if part != self._loaded.part:
+                    pins = {}  # note ids belong to a part, so no pin carries over
+                else:
+                    pins = _fitting_pins(self._pins, score, inst)
+                solution, ms = _timed_solve(score, inst, pins)
+                loaded = dataclasses.replace(self._loaded, part=part, score=score,
+                                             solution=solution, solve_ms=ms)
+            dropped = len(self._pins) - len(pins)
+
+            self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
+            if dropped == 1:
+                self._notices.append("Removed 1 pin that no longer fits.")
+            elif dropped > 1:
+                self._notices.append(f"Removed {dropped} pins that no longer fit.")
+            self._save_instrument()
+            log.info("instrument changed")
+            return self.view()
+
+    def _merged_config(self, data: Mapping[str, object]) -> InstrumentConfig:
+        """The current config with ``data`` applied, validated; SessionError if invalid."""
+        current = self._cfg
+        values = current.to_dict()
+        if "preset" in data:
+            preset = data["preset"]
+            if isinstance(preset, str) and preset != current.preset and preset in PRESETS:
+                # A new preset brings its own neck and reach; explicit values in data still win.
+                fresh = InstrumentConfig.from_preset(preset)
+                values.update(frets=fresh.frets, open_reach=fresh.open_reach,
+                              barre_reach=fresh.barre_reach)
+            if preset is None and "tuning" not in data:
+                # Switching to custom starts from the instrument on screen.
+                values["tuning"] = current.tuning_text()
+        values.update({k: v for k, v in data.items() if k in _CONFIG_FIELDS})
+        try:
+            return InstrumentConfig.from_dict(values)
+        except ValueError as e:
+            raise _wrapped(str(e)) from e
+
+    def _requested_part(self, data: Mapping[str, object]) -> int:
+        """The part ``data`` asks for (default: the current one); SessionError if it does not exist."""
+        current = self._loaded.part if self._loaded is not None else 0
+        if "part" not in data:
+            return current
+        part = data["part"]
+        parts = self._loaded.parts if self._loaded is not None else ()
+        # type() rather than isinstance(): True is not part 1.
+        if type(part) is int and (part == current or 0 <= part < len(parts)):
+            return part
+        raise SessionError(f"This file has no part {part}.")
+
+    def _save_instrument(self) -> None:
+        """Remember the instrument for the next run; a failed save does not undo the change."""
+        self._settings.instrument = self._cfg.to_dict()
+        try:
+            self._settings.save()
+        except OSError:
+            log.exception("could not save settings")
+
+    # --- Pins ---
+
+    def pin(self, note_id: int, string: int, fret: int) -> dict:
+        """Force a note onto ``(string, fret)`` and re-solve."""
+        with self._lock:
+            if self._loaded is None:
+                raise SessionError("Open a piece first.")
+            try:
+                note = self._loaded.score.by_id(note_id)
+            except KeyError:
+                raise SessionError("That note is not in this piece.") from None
+            if (string, fret) not in self._inst.positions(note.pitch):
+                raise SessionError(f"That note cannot be played on string {string}, fret {fret}.")
+            self._resolve({**self._pins, note_id: (string, fret)})
+            log.info("pinned note %d", note_id)
+            return self.view()
+
+    def unpin(self, note_id: int) -> dict:
+        """Let the solver choose for this note again; unpinning an unpinned note is a no-op."""
+        with self._lock:
+            if self._loaded is not None and note_id in self._pins:
+                self._resolve({k: v for k, v in self._pins.items() if k != note_id})
+                log.info("unpinned note %d", note_id)
+            return self.view()
+
+    def clear_pins(self) -> dict:
+        """Remove every pin and re-solve."""
+        with self._lock:
+            if self._loaded is not None and self._pins:
+                self._resolve({})
+                log.info("cleared pins")
+            return self.view()
+
+    def _resolve(self, pins: Pins) -> None:
+        """Solve the open score with ``pins`` (already checked), then store both."""
+        solution, ms = _timed_solve(self._loaded.score, self._inst, pins)
+        self._loaded = dataclasses.replace(self._loaded, solution=solution, solve_ms=ms)
+        self._pins = pins
+
+    # --- Shared helpers ---
+
+    def _read(self, source: Path, cfg: InstrumentConfig, inst: Instrument, part: int,
+              name: str | None = None) -> Score:
+        """Read ``part`` of ``source`` the way ``cfg``/``inst`` say.
+
+        With ``name``, a failure becomes a SessionError about that document (a re-read);
+        without, errors propagate to the caller that wraps them (an open).
+        """
+        try:
+            return read_score(source, part=part, octave_shift=cfg.octave_shift,
+                              default_octave_shift=inst.written_octave_shift)
+        except (ValueError, OSError) as e:
+            if name is None:
+                raise
+            raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
+
+    def close(self) -> None:
+        """Remove the work folder. Safe to call twice."""
+        with self._lock:
+            shutil.rmtree(self._work_dir, ignore_errors=True)
+
+
+def _initial_instrument(saved: dict | None) -> tuple[InstrumentConfig, Instrument]:
+    """The saved instrument when it still builds, else the default one."""
+    if saved is not None:
+        try:
+            cfg = InstrumentConfig.from_dict(saved)
+            return cfg, cfg.build()
+        except ValueError:
+            log.warning("saved instrument %r is unusable; using the default", saved)
+    cfg = InstrumentConfig()
+    return cfg, cfg.build()
+
+
+def _fitting_pins(pins: Pins, score: Score, inst: Instrument) -> Pins:
+    """The pins whose note still exists and whose spot still sounds that note's pitch."""
+    pitches = {n.id: n.pitch for n in score.notes}
+    return {nid: spot for nid, spot in pins.items()
+            if nid in pitches and spot in inst.positions(pitches[nid])}
+
+
+def _timed_solve(score: Score, inst: Instrument, pins: Pins) -> tuple[Solution, int]:
+    """Solve and measure it; the time (whole ms) is shown on the page to spot slow pieces."""
+    start = time.perf_counter()
+    solution = solve(score, inst, pins=pins or None)
+    return solution, int((time.perf_counter() - start) * 1000)
+
+
+def _reason(e: BaseException) -> str:
+    """The player-facing reason a file could not be opened."""
+    if isinstance(e, FileNotFoundError):
+        return "the file does not exist."
+    if isinstance(e, (ParseError, zipfile.BadZipFile)):
+        return "the file is not valid MusicXML."
+    if isinstance(e, OSError):
+        return "the file could not be read."
+    text = str(e).strip() or "the file is not valid MusicXML"
+    return text if text.endswith(".") else text + "."
+
+
+def _wrapped(message: str) -> SessionError:
+    """Log the exception being handled, with its traceback, and return the SessionError to raise.
+
+    Call only inside an ``except`` block.
+    """
+    log.exception("%s", message)
+    return SessionError(message)

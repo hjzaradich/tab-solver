@@ -227,6 +227,26 @@ def _select_part(root: Element, part: int) -> Element:
     return parts[part]
 
 
+def list_parts(path: Path) -> list[str]:
+    """One display name per <part>, in document order.
+
+    The name is the <part-name> of the <score-part> whose id matches the part;
+    when that is missing or blank, ``Part N`` (1-based).
+    """
+    root = _score_root(_load_tree(path))
+    names = {sp.get("id"): _text(sp, "part-name") for sp in root.iter("score-part")}
+    return [names.get(p.get("id")) or f"Part {i}"
+            for i, p in enumerate(root.findall("part"), start=1)]
+
+
+def to_plain_xml(src: Path, dst: Path) -> None:
+    """Copy ``src`` (.mxl or plain XML) to ``dst`` as uncompressed UTF-8 XML with a declaration.
+
+    Like ``write_tab``, the DOCTYPE, comments and processing instructions are dropped.
+    """
+    _load_tree(src).write(dst, encoding="UTF-8", xml_declaration=True)
+
+
 def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
                default_octave_shift: int = 0) -> Score:
     """Read one part of a MusicXML (.musicxml, .xml or .mxl) file into a Score.
