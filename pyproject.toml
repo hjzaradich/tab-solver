@@ -11,12 +11,20 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = ["pytest"]
+app = ["pywebview>=6"]
+build = ["pyinstaller>=6"]
 
 [project.scripts]
 tab-solver = "tabsolver.cli:main"
 
+[project.gui-scripts]
+tab-solver-app = "tabapp.__main__:main"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+tabapp = ["web/*", "samples/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
