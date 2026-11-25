@@ -59,7 +59,9 @@ def state(v):
 
 # --- The empty session ---
 
-def test_empty_session_view(session):
+def test_empty_session_view(session, monkeypatch):
+    # Whether Audiveris is installed depends on the machine; pretend it is not.
+    monkeypatch.setattr("tabapp.session.find_audiveris", lambda configured="": None)
     v = session.view()
     assert set(v) == VIEW_KEYS
     assert v["document"] is None and v["score"] is None
@@ -69,7 +71,8 @@ def test_empty_session_view(session):
     assert v["app"] == {"version": "0.1.0"}
     assert v["pins"] == {} and v["notices"] == []
     assert v["scan"] == {"state": "idle", "message": "", "file": ""}
-    assert v["scanner"] == {"path": "", "found": False, "download_url": ""}
+    assert v["scanner"] == {"path": "", "found": False,
+                            "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
 
 
 def test_instrument_view(session):

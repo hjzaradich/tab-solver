@@ -4,7 +4,8 @@ A session holds the instrument, the open document (a plain-XML copy in a private
 work folder), the solved score and the player's pins. Every public method takes
 one lock, computes the new state completely, and only then swaps it in, so a
 command that fails leaves everything as it was. What the page shows is built by
-``view()``; the score part of it comes from ``viewmodel``.
+``view()``; the score part of it comes from ``viewmodel``. Scanned pages are read
+by Audiveris in a background thread (see "Scanning" below).
 """
 
 from __future__ import annotations
@@ -13,12 +14,13 @@ import dataclasses
 import logging
 import os
 import shutil
+import subprocess
 import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from tabsolver.instrument import PRESETS, Instrument
 from tabsolver.musicxml import list_parts, read_score, to_plain_xml, write_tab
@@ -30,6 +32,8 @@ from tabapp import __version__
 from tabapp.instrument_config import InstrumentConfig, preset_list
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
+from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, audiveris_command, find_audiveris,
+                         kill_tree, progress_message, run_scan)
 from tabapp.settings import Settings
 from tabapp.viewmodel import build_score_view
 
@@ -43,6 +47,10 @@ _INCOMING = "incoming.musicxml"  # where a file being opened is checked before i
 EXPORT_FORMATS = ("musicxml", "text", "project")
 _CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
 
+_SCAN_IDLE = {"state": "idle", "message": "", "file": ""}
+_NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
+               "Install it, or choose its location in Scanner settings.")
+
 
 class SessionError(Exception):
     """A command failed; the message is written for the player and is safe to show."""
@@ -52,9 +60,9 @@ class SessionError(Exception):
 class _Document:
     """What the open document is, as opposed to what was computed from it."""
 
-    kind: str                     # "musicxml" or "project" (a later task adds scans)
+    kind: str                     # "musicxml", "project" or "scan"
     name: str                     # display name, never used as a file name
-    original: Path | None = None  # e.g. the scanned image a score came from
+    original: Path | None = None  # the session's copy of the scanned page a score came from
 
 
 @dataclass(frozen=True)
@@ -72,11 +80,13 @@ class _Loaded:
 class Session:
     """The whole app state behind one lock. Every command returns the new ``view()``."""
 
-    def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None) -> None:
+    def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None,
+                 scan_command: Callable[[Path, Path, Path], list[str]] = audiveris_command) -> None:
         """Start from ``settings`` (default: ``Settings.load()``) with an empty document.
 
         ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
-        opened files; ``close()`` removes it.
+        opened files; ``close()`` removes it. ``scan_command(exe, src, out_dir)`` builds
+        the scanner's command line (tests swap in a fake engine).
         """
         self._lock = threading.RLock()
         self._settings = settings if settings is not None else Settings.load()
@@ -89,6 +99,13 @@ class Session:
         self._loaded: _Loaded | None = None
         self._pins: Pins = {}
         self._notices: list[str] = []
+        # Scan fields: see the comment at the top of "Scanning".
+        self._scan_command = scan_command
+        self._scan_state: dict = dict(_SCAN_IDLE)
+        self._scan_thread: threading.Thread | None = None
+        self._scan_proc: subprocess.Popen | None = None
+        self._scan_count = 0
+        self._closed = False
 
     # --- Reading ---
 
@@ -109,10 +126,23 @@ class Session:
                 "score": self._score_view(),
                 "pins": {str(nid): list(spot) for nid, spot in sorted(self._pins.items())},
                 "notices": notices,
-                # Placeholders until scanning exists (Task 5).
-                "scan": {"state": "idle", "message": "", "file": ""},
-                "scanner": {"path": "", "found": False, "download_url": ""},
+                "scan": dict(self._scan_state),
+                "scanner": {
+                    "path": self._settings.audiveris_path,
+                    "found": find_audiveris(self._settings.audiveris_path) is not None,
+                    "download_url": AUDIVERIS_URL,
+                },
             }
+
+    def scan_status(self) -> dict:
+        """The scan state alone, ``{"state", "message", "file"}``, for polling; never consumes notices."""
+        with self._lock:
+            return dict(self._scan_state)
+
+    def original_path(self) -> Path | None:
+        """The session's copy of the scanned page the open document came from, if any."""
+        with self._lock:
+            return self._loaded.doc.original if self._loaded is not None else None
 
     def _document_view(self) -> dict | None:
         if self._loaded is None:
@@ -133,7 +163,9 @@ class Session:
     def open_path(self, path: Path, display_name: str | None = None) -> dict:
         """Open a file as the current document; all-or-nothing.
 
-        ``display_name`` (default: the file's name) is what the page shows.
+        ``display_name`` (default: the file's name) is what the page shows. A scanned
+        page (``SCAN_SUFFIXES``) starts a scan instead and returns at once; the
+        result becomes the current document when the scan finishes.
         """
         with self._lock:
             path = Path(path)
@@ -146,6 +178,8 @@ class Session:
             suffix = Path(name).suffix.lower()
             # Only a known suffix is used in the file name, so no player text reaches the disk.
             self._check_supported(suffix, name)
+            if suffix in SCAN_SUFFIXES:
+                self._check_can_scan()  # refuse before writing anything
             target = self._work_dir / "upload" / f"upload{suffix}"
             try:
                 target.parent.mkdir(exist_ok=True)
@@ -159,28 +193,38 @@ class Session:
         return self.open_path(sample_path(), "Sample study.musicxml")
 
     def _check_supported(self, suffix: str, name: str) -> None:
-        if suffix not in _MUSIC_SUFFIXES + (PROJECT_SUFFIX,):
+        if suffix not in _MUSIC_SUFFIXES + (PROJECT_SUFFIX,) + SCAN_SUFFIXES:
             raise SessionError(f"Cannot open {name}: this file type is not supported.")
 
     def _open_file(self, path: Path, name: str) -> None:
-        """Dispatch on the lower-cased suffix (later tasks add projects and scans here)."""
+        """Dispatch on the lower-cased suffix: project, scanned page, or MusicXML."""
         suffix = path.suffix.lower()
         self._check_supported(suffix, name)
+        if suffix in SCAN_SUFFIXES:
+            self._start_scan(path, name)
+            return
         if suffix == PROJECT_SUFFIX:
             self._load_project(path, name)
         else:
             self._load_music(path, _Document(kind="musicxml", name=name))
+        # A successful open clears an old scan error, but never hides a scan still running.
+        if self._scan_state["state"] == "error":
+            self._scan_state = dict(_SCAN_IDLE)
 
     def _load_music(self, path: Path, doc: _Document, *, project: ProjectData | None = None,
-                    label: str | None = None) -> None:
+                    label: str | None = None, error: str | None = None) -> None:
         """Make the MusicXML file at ``path`` the current document.
 
         The file is copied to plain XML, its parts listed and part 0 read and solved
         before anything changes; any failure raises ``SessionError`` and changes nothing.
         With ``project``, its instrument, part and pins are used instead (pins through
         the stale-pin filter) and the instrument becomes the session's, saved to settings.
-        ``label`` (default: the document name) is what error messages call the file.
+        ``label`` (default: the document name) is what error messages call the file;
+        ``error`` (default: ``"Cannot open <label>: "``) is how an error message starts,
+        followed by the reason.
         """
+        if error is None:
+            error = f"Cannot open {label or doc.name}: "
         cfg, part = (project.instrument, project.part) if project else (self._cfg, 0)
         incoming = self._work_dir / _INCOMING
         try:
@@ -198,12 +242,12 @@ class Session:
             os.replace(incoming, self._work_dir / _SOURCE)
         except (ValueError, OSError) as e:
             incoming.unlink(missing_ok=True)
-            raise _wrapped(f"Cannot open {label or doc.name}: {_reason(e)}") from e
+            raise _wrapped(f"{error}{_reason(e)}") from e
         except Exception as e:
             # Defensive: the reader promises ValueError/OSError, but a file the player picked
             # must never crash the app or leave a half-open document.
             incoming.unlink(missing_ok=True)
-            raise _wrapped(f"Cannot open {label or doc.name}: the file could not be read.") from e
+            raise _wrapped(f"{error}the file could not be read.") from e
         self._loaded = _Loaded(doc, parts, part, score, solution, ms)
         self._pins = pins
         if project:
@@ -237,6 +281,132 @@ class Session:
             self._notices.append("Removed 1 pin that no longer fits.")
         elif dropped > 1:
             self._notices.append(f"Removed {dropped} pins that no longer fit.")
+
+    # --- Scanning ---
+    #
+    # Threading. A scan runs Audiveris (seconds to minutes) in a daemon thread, the
+    # "scan thread", started by _start_scan. Fields involved:
+    #   _scan_state   {"state", "message", "file"}; written by _start_scan, by the scan
+    #                 thread's progress updates and final step, and by _open_file
+    #                 (error -> idle). Always replaced or edited under the lock.
+    #   _scan_thread  set by _start_scan under the lock; read by wait_for_scan and close.
+    #   _scan_proc    the running scanner, set by the scan thread (_scan_started) under
+    #                 the lock as soon as the process exists, cleared under the lock when
+    #                 the scan ends; read by close() to kill it.
+    #   _scan_count   numbers the scan-<n> folders; only touched by _start_scan.
+    #   _closed       set by close() under the lock; once set, the scan thread changes
+    #                 nothing (it may be killed half-way, and the work dir is going away).
+    # The scan thread holds the lock only for those short updates and for its final
+    # step, loading the result as the current document. It never holds it while the
+    # scanner runs, so the page can keep polling scan_status() and the player can keep
+    # working on the open piece: pins, instrument changes and exports all work during
+    # a scan. Opening another file during a scan is allowed too; the scan keeps running
+    # (state stays "running"), and when it finishes its result replaces whatever is
+    # open then, exactly as if the player had opened it at that moment. A second scan
+    # while one runs is refused. close() marks the session closed under the lock, then
+    # (outside the lock, since the scan thread may be waiting for it) kills the
+    # scanner's process tree and joins the thread before the work dir is removed.
+    # Because the final step runs under the lock and does all-or-nothing loading, a
+    # command never sees a half-loaded scan result.
+
+    def _check_can_scan(self) -> None:
+        """Refuse a scan while another is running; called before anything is written."""
+        if self._scan_state["state"] == "running":
+            raise SessionError("A scan is already running.")
+
+    def _start_scan(self, path: Path, name: str) -> None:
+        """Copy the page into the work dir and start reading it in the scan thread."""
+        self._check_can_scan()
+        exe = find_audiveris(self._settings.audiveris_path)
+        if exe is None:
+            raise SessionError(_NO_SCANNER)
+        n = self._scan_count + 1
+        folder = self._work_dir / f"scan-{n}"
+        # Audiveris decides what a file is by its extension, so the copy keeps it; only a
+        # known suffix reaches the disk, never the player's file name.
+        src = folder / f"input{path.suffix.lower()}"
+        out_dir = folder / "out"
+        try:
+            shutil.rmtree(folder, ignore_errors=True)  # a leftover from a reused work_dir
+            folder.mkdir(parents=True)
+            shutil.copyfile(path, src)
+        except OSError as e:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
+        # Built now, not in the thread, so the command reflects the moment of the request.
+        command = list(self._scan_command(exe, src, out_dir))
+        self._scan_count = n
+        self._scan_state = {"state": "running", "message": "Reading the page…", "file": name}
+        self._scan_thread = threading.Thread(target=self._scan_worker, args=(command, src, out_dir, name),
+                                             name=f"scan-{n}", daemon=True)
+        self._scan_thread.start()
+        log.info("scan started: %s", name)
+
+    def _scan_worker(self, command: list[str], src: Path, out_dir: Path, name: str) -> None:
+        """The scan thread: run the scanner without the lock, then load its result under it."""
+        try:
+            files = run_scan(command, out_dir, on_output=self._scan_output, on_start=self._scan_started)
+        except Exception as e:
+            with self._lock:
+                self._scan_proc = None
+                if self._closed:
+                    return
+                if isinstance(e, ScanError):
+                    message = str(e)
+                else:  # defensive: the thread must never die leaving the state "running"
+                    message = "The scan stopped because of an unexpected problem."
+                log.exception("scan of %s failed", name)
+                self._scan_state = {"state": "error", "message": message, "file": name}
+            return
+        with self._lock:
+            self._scan_proc = None
+            if self._closed:
+                return
+            try:
+                self._load_music(files[0], _Document(kind="scan", name=name, original=src),
+                                 error="The scanner's result could not be read: ")
+            except SessionError as e:  # already logged with its traceback by _load_music
+                self._scan_state = {"state": "error", "message": str(e), "file": name}
+                return
+            if len(files) > 1:
+                self._notices.append(f"The scan contains {len(files)} movements. Showing the first.")
+            self._scan_state = dict(_SCAN_IDLE)
+            log.info("scan finished: %s", name)
+
+    def _scan_started(self, proc: subprocess.Popen) -> None:
+        """Remember the running scanner so close() can stop it; stop it now if already closed."""
+        with self._lock:
+            if not self._closed:
+                self._scan_proc = proc
+                return
+        kill_tree(proc)
+
+    def _scan_output(self, line: str) -> None:
+        """One scanner output line: show progress text for the lines that have some."""
+        message = progress_message(line)
+        if message is None:
+            return
+        with self._lock:
+            if not self._closed and self._scan_state["state"] == "running":
+                self._scan_state = {**self._scan_state, "message": message}
+
+    def wait_for_scan(self, timeout: float | None = None) -> None:
+        """Wait until the current scan (if any) has finished; for tests and ``--selftest``."""
+        with self._lock:
+            thread = self._scan_thread
+        # Joined outside the lock: the scan thread needs the lock to finish.
+        if thread is not None:
+            thread.join(timeout)
+
+    def set_audiveris_path(self, path: str) -> dict:
+        """Use the Audiveris program at ``path`` (``""`` = find it automatically); saved to settings."""
+        with self._lock:
+            if not isinstance(path, str) or (path and not Path(path).is_file()):
+                raise SessionError("That file does not exist.")
+            self._settings.audiveris_path = path
+            self._save_settings()
+            log.info("scanner location %s", "set" if path else "cleared")
+            return self.view()
 
     # --- Instrument ---
 
@@ -307,6 +477,10 @@ class Session:
     def _save_instrument(self) -> None:
         """Remember the instrument for the next run; a failed save does not undo the change."""
         self._settings.instrument = self._cfg.to_dict()
+        self._save_settings()
+
+    def _save_settings(self) -> None:
+        """Write the settings; a failed save is logged and does not undo the change."""
         try:
             self._settings.save()
         except OSError:
@@ -427,7 +601,17 @@ class Session:
             raise _wrapped(f"{message}: the file could not be read.") from e
 
     def close(self) -> None:
-        """Remove the work folder. Safe to call twice."""
+        """Stop a running scan, then remove the work folder. Safe to call twice."""
+        with self._lock:
+            self._closed = True
+            thread, proc = self._scan_thread, self._scan_proc
+        # Outside the lock: the scan thread may be waiting for it and must be able to finish.
+        if proc is not None:
+            kill_tree(proc)
+        if thread is not None:
+            thread.join(timeout=30)
+            if thread.is_alive():
+                log.warning("the scan thread did not stop")
         with self._lock:
             shutil.rmtree(self._work_dir, ignore_errors=True)
 

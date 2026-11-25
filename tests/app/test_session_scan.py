@@ -1,0 +1,443 @@
+import json
+import logging
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tabapp.scan import AUDIVERIS_URL
+from tabapp.session import Session, SessionError
+from tabapp.settings import Settings
+
+STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
+FAKE = [sys.executable, str(Path(__file__).with_name("fake_audiveris.py"))]
+IDLE = {"state": "idle", "message": "", "file": ""}
+NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
+              "Install it, or choose its location in Scanner settings.")
+
+# The session copies every scan source to ".../input<suffix>", so the fake engine cannot see
+# the original name. The command is therefore built from the name the test last uploaded.
+mode = {"stem": "page"}
+
+
+@pytest.fixture
+def scanning():
+    """A session whose scanner is the fake engine; closing it kills any scan still running."""
+    mode["stem"] = "page"
+    s = Session(settings=Settings(audiveris_path=sys.executable),
+                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", mode["stem"] + src.suffix])
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def scan(scanning):
+    """``scan(name, data=b"x")``: upload ``name`` to the scanning session, picking the fake's mode."""
+    def run(name, data=b"x"):
+        mode["stem"] = Path(name).stem
+        return scanning.open_bytes(name, data)
+    return run
+
+
+@pytest.fixture
+def session():
+    s = Session()
+    yield s
+    s.close()
+
+
+@pytest.fixture
+def no_install(tmp_path, monkeypatch):
+    """No Audiveris anywhere except where a test puts one."""
+    for var in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        d = tmp_path / "env" / var
+        d.mkdir(parents=True)
+        monkeypatch.setenv(var, str(d))
+    monkeypatch.delenv("AUDIVERIS_EXE", raising=False)
+    monkeypatch.setenv("PATH", "")
+    monkeypatch.chdir(tmp_path / "env")
+
+
+def wait_until(check, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def state(v):
+    v = json.loads(json.dumps(v))
+    v.pop("notices")
+    if v["score"]:
+        v["score"]["stats"].pop("solve_ms")
+    return v
+
+
+# --- A successful scan ---
+
+def test_scan_opens_result(scanning):
+    v = scanning.open_bytes("page.pdf", b"%PDF-")
+    assert v["scan"] == {"state": "running", "message": "Reading the page…", "file": "page.pdf"}
+    assert v["document"] is None
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == IDLE
+    assert v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"],
+                             "part": 0, "has_original": True}
+    assert v["document"]["parts"] == ["Guitar"]
+    assert v["score"]["stats"]["notes"] == 15 and v["notices"] == []
+    assert scanning.original_path().read_bytes() == b"%PDF-"
+    assert scanning.export("text")[0] == "page.tab.txt"
+    assert scanning.export("musicxml")[0] == "page.tab.musicxml"
+
+
+def test_scan_through_open_path_copies_the_source(scanning, tmp_path):
+    page = tmp_path / "Page One.PNG"
+    page.write_bytes(b"\x89PNG")
+    v = scanning.open_path(page)
+    assert v["scan"]["state"] == "running" and v["scan"]["file"] == "Page One.PNG"
+    scanning.wait_for_scan(30)
+    original = scanning.original_path()
+    assert original == scanning._work_dir / "scan-1" / "input.png"
+    assert original.read_bytes() == b"\x89PNG" and page.exists()
+    assert scanning.view()["document"]["name"] == "Page One.PNG"
+
+
+def test_scan_folders_are_numbered(scan, scanning):
+    scan("page.pdf", b"one")
+    scanning.wait_for_scan(30)
+    scan("page.jpg", b"two")
+    scanning.wait_for_scan(30)
+    assert scanning.original_path() == scanning._work_dir / "scan-2" / "input.jpg"
+    assert scanning.original_path().read_bytes() == b"two"
+    # Nothing the scanner or the session wrote is outside the work dir's scan folders and copies.
+    assert sorted(p.name for p in scanning._work_dir.iterdir()) == ["scan-1", "scan-2", "source.musicxml", "upload"]
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".PDF"])
+def test_every_scan_suffix_starts_a_scan(scan, scanning, suffix):
+    assert scan("page" + suffix)["scan"]["state"] == "running"
+    scanning.wait_for_scan(30)
+    assert scanning.view()["document"]["kind"] == "scan"
+
+
+def test_two_movements_notice(scan, scanning):
+    scan("two.pdf")
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["notices"] == ["The scan contains 2 movements. Showing the first."]
+    assert v["scan"] == IDLE and v["document"]["name"] == "two.pdf"
+    assert scanning.view()["notices"] == []
+
+
+def test_scan_status_does_not_consume_notices(scan, scanning):
+    scan("two.pdf")
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == IDLE
+    assert scanning.scan_status() == IDLE
+    assert scanning.view()["notices"] == ["The scan contains 2 movements. Showing the first."]
+
+
+def test_scan_status_matches_view(scan, scanning):
+    v = scan("page.pdf")
+    assert scanning.scan_status() == v["scan"]
+    assert set(scanning.scan_status()) == {"state", "message", "file"}
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == scanning.view()["scan"] == IDLE
+
+
+def test_scan_result_replaces_pins_and_keeps_instrument(scan, scanning):
+    scanning.open_path(STUDY)
+    scanning.set_instrument({"open_reach": 6})
+    scanning.pin(0, 2, 5)
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["document"]["kind"] == "scan" and v["pins"] == {}
+    assert v["instrument"]["open_reach"] == 6
+
+
+def test_scan_is_logged(scan, scanning, caplog):
+    caplog.set_level(logging.INFO, logger="tabapp")
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    messages = [r.getMessage() for r in caplog.records]
+    assert "scan started: page.pdf" in messages and "scan finished: page.pdf" in messages
+    assert any(m.startswith("opened page.pdf: 15 notes") for m in messages)
+
+
+# --- Failures ---
+
+@pytest.mark.parametrize("name", ["fail.png", "empty.pdf"])
+def test_failed_scan_keeps_previous_document(scan, scanning, name):
+    scanning.open_path(STUDY)
+    scanning.pin(0, 2, 5)
+    before = state(scanning.view())
+    scan(name)
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"]["state"] == "error" and v["scan"]["file"] == name
+    assert v["scan"]["message"] == "The scanner did not find any music in this file.\nfake: start\nfake: done"
+    assert v["document"]["name"] == "study.musicxml"
+    after = state(v)
+    after.pop("scan"), before.pop("scan")
+    assert after == before
+    # The next successful open resets the state.
+    scanning.open_path(STUDY)
+    assert scanning.view()["scan"] == IDLE
+
+
+def test_failed_scan_is_logged_with_traceback(scan, scanning, caplog):
+    scan("fail.pdf")
+    scanning.wait_for_scan(30)
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR]
+    assert len(errors) == 1 and errors[0].exc_info is not None
+
+
+def test_next_scan_start_resets_an_error(scan, scanning):
+    scan("fail.pdf")
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status()["state"] == "error"
+    assert scan("page.pdf")["scan"] == {"state": "running", "message": "Reading the page…", "file": "page.pdf"}
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == IDLE
+
+
+def test_failed_open_keeps_a_scan_error(scan, scanning):
+    scan("fail.pdf")
+    scanning.wait_for_scan(30)
+    with pytest.raises(SessionError):
+        scanning.open_bytes("bad.musicxml", b"hello")
+    assert scanning.scan_status()["state"] == "error"
+
+
+def test_unreadable_scan_result_is_a_scan_error(scan, scanning, monkeypatch, caplog):
+    scanning.open_path(STUDY)
+    before = state(scanning.view())
+
+    def broken(*args, **kwargs):
+        raise ValueError("not valid XML")
+
+    monkeypatch.setattr("tabapp.session.to_plain_xml", broken)
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == {"state": "error", "message": "The scanner's result could not be read: not valid XML.",
+                         "file": "page.pdf"}
+    after = state(v)
+    after.pop("scan"), before.pop("scan")
+    assert after == before and scanning.original_path() is None
+    assert any(r.levelno == logging.ERROR and r.exc_info for r in caplog.records)
+
+
+def test_scanner_that_cannot_start(scanning, monkeypatch, tmp_path):
+    scanning._scan_command = lambda exe, src, out: [str(tmp_path / "nope.exe")]
+    scanning.open_bytes("page.pdf", b"x")
+    scanning.wait_for_scan(30)
+    status = scanning.scan_status()
+    assert status["state"] == "error" and status["message"].startswith("The scanner could not be started: ")
+
+
+def test_unexpected_error_in_the_scan_thread_ends_in_error_state(scan, scanning, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr("tabapp.session.run_scan", broken)
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == {"state": "error", "file": "page.pdf",
+                                      "message": "The scan stopped because of an unexpected problem."}
+
+
+def test_scan_source_that_does_not_exist(scanning, tmp_path):
+    with pytest.raises(SessionError) as e:
+        scanning.open_path(tmp_path / "gone.pdf")
+    assert str(e.value) == "Cannot open gone.pdf: the file does not exist."
+    assert scanning.scan_status() == IDLE
+    assert not (scanning._work_dir / "scan-1").exists()
+
+
+# --- Concurrency ---
+
+def test_second_scan_is_refused_while_running(scan, scanning, tmp_path):
+    scan("slow.pdf")
+    with pytest.raises(SessionError) as e:
+        scan("other.png", b"y")
+    assert str(e.value) == "A scan is already running."
+    page = tmp_path / "x.png"
+    page.write_bytes(b"x")
+    with pytest.raises(SessionError, match=r"^A scan is already running\.$"):
+        scanning.open_path(page)
+    assert scanning.scan_status() == {"state": "running", "message": "Reading the page…", "file": "slow.pdf"}
+    assert not (scanning._work_dir / "scan-2").exists()
+    # The upload of the refused file was not written either.
+    assert [p.name for p in (scanning._work_dir / "upload").iterdir()] == ["upload.pdf"]
+    assert (scanning._work_dir / "upload" / "upload.pdf").read_bytes() == b"x"
+
+
+def test_close_during_a_scan_kills_it_quickly(scan, scanning):
+    scan("slow.pdf")
+    assert wait_until(lambda: scanning._scan_proc is not None)
+    proc, thread, work = scanning._scan_proc, scanning._scan_thread, scanning._work_dir
+    start = time.monotonic()
+    scanning.close()
+    assert time.monotonic() - start < 10
+    assert proc.poll() is not None and not thread.is_alive() and not work.exists()
+    scanning.close()  # still safe twice
+
+
+def test_close_right_after_starting_a_scan(scan, scanning):
+    # Closing may race with the scanner starting up; either way it must end quickly and cleanly.
+    scan("slow.pdf")
+    thread, work = scanning._scan_thread, scanning._work_dir
+    start = time.monotonic()
+    scanning.close()
+    assert time.monotonic() - start < 10
+    assert not thread.is_alive() and not work.exists()
+
+
+def test_scanner_started_after_close_is_killed(scanning):
+    # The scan thread registers its process after close(): it must kill it itself.
+    import subprocess
+    scanning.close()
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    start = time.monotonic()
+    scanning._scan_started(proc)
+    assert proc.poll() is not None and time.monotonic() - start < 10
+    assert scanning._scan_proc is None
+
+
+def test_working_on_the_open_piece_during_a_scan(scan, scanning):
+    scanning.open_path(STUDY)
+    scan("slow.pdf")
+    v = scanning.pin(0, 2, 5)
+    assert v["pins"] == {"0": [2, 5]} and v["scan"]["state"] == "running"
+    assert scanning.set_instrument({"capo": 1})["scan"]["state"] == "running"
+    assert scanning.export("text")[0] == "study.tab.txt"
+    assert scanning.original_path() is None
+
+
+def test_opening_a_file_during_a_scan_then_the_scan_replaces_it(scan, scanning):
+    # Holding the lock keeps the scan thread from finishing between these steps.
+    with scanning._lock:
+        scan("page.pdf")
+        v = scanning.open_path(STUDY)
+        assert v["document"]["name"] == "study.musicxml"
+        assert v["scan"] == {"state": "running", "message": "Reading the page…", "file": "page.pdf"}
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["document"]["name"] == "page.pdf" and v["document"]["kind"] == "scan"
+    assert v["scan"] == IDLE
+
+
+def test_progress_text_from_scanner_output(tmp_path):
+    line = "INFO  [page]            StepMonitoring 98   | HEADS"
+    code = f"import time; print({line!r}, flush=True); print('INFO  [p]  Other 1  | x', flush=True); time.sleep(30)"
+    s = Session(settings=Settings(audiveris_path=sys.executable),
+                scan_command=lambda exe, src, out: [sys.executable, "-c", code])
+    try:
+        s.open_bytes("page.pdf", b"x")
+        assert wait_until(lambda: s.scan_status()["message"] == "Reading the notes…")
+        assert s.scan_status() == {"state": "running", "message": "Reading the notes…", "file": "page.pdf"}
+    finally:
+        start = time.monotonic()
+        s.close()
+        assert time.monotonic() - start < 10
+
+
+def test_fake_engine_lines_keep_the_first_message(scan, scanning):
+    lines = []
+    original = scanning._scan_output
+    scanning._scan_output = lambda line: (lines.append((line, scanning.scan_status()["message"])),
+                                          original(line))
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    assert lines == [("fake: start", "Reading the page…"), ("fake: done", "Reading the page…")]
+
+
+# --- The scanner's location ---
+
+def test_missing_scanner(session, monkeypatch):
+    monkeypatch.setattr("tabapp.session.find_audiveris", lambda configured="": None)
+    with pytest.raises(SessionError) as e:
+        session.open_bytes("page.pdf", b"x")
+    assert str(e.value) == NO_SCANNER
+    v = session.view()
+    assert v["scanner"]["found"] is False and v["scan"] == IDLE
+    assert not list(session._work_dir.glob("scan-*"))
+
+
+def test_scanner_view(no_install, tmp_path):
+    exe = tmp_path / "Audiveris.exe"
+    exe.write_text("", encoding="utf-8")
+    s = Session(Settings(audiveris_path=str(exe)))
+    try:
+        assert s.view()["scanner"] == {"path": str(exe), "found": True, "download_url": AUDIVERIS_URL}
+        exe.unlink()  # found reflects the file system at call time
+        assert s.view()["scanner"] == {"path": str(exe), "found": False, "download_url": AUDIVERIS_URL}
+    finally:
+        s.close()
+
+
+def test_scanner_found_automatically(no_install, tmp_path, monkeypatch):
+    exe = tmp_path / "env" / "ProgramFiles" / "Audiveris" / "Audiveris.exe"
+    exe.parent.mkdir()
+    exe.write_text("", encoding="utf-8")
+    s = Session()
+    try:
+        assert s.view()["scanner"] == {"path": "", "found": True, "download_url": AUDIVERIS_URL}
+    finally:
+        s.close()
+
+
+def test_set_audiveris_path(session, no_install, tmp_path):
+    with pytest.raises(SessionError) as e:
+        session.set_audiveris_path(str(tmp_path / "nope.exe"))
+    assert str(e.value) == "That file does not exist."
+    with pytest.raises(SessionError, match=r"^That file does not exist\.$"):
+        session.set_audiveris_path(str(tmp_path))  # a folder is not a program
+    exe = tmp_path / "Audiveris.exe"
+    exe.write_text("", encoding="utf-8")
+    v = session.set_audiveris_path(str(exe))
+    assert v["scanner"] == {"path": str(exe), "found": True, "download_url": AUDIVERIS_URL}
+    assert Settings.load().audiveris_path == str(exe)
+    v = session.set_audiveris_path("")
+    assert v["scanner"] == {"path": "", "found": False, "download_url": AUDIVERIS_URL}
+    assert Settings.load().audiveris_path == ""
+
+
+def test_bad_audiveris_path_changes_nothing(session, no_install, tmp_path):
+    exe = tmp_path / "Audiveris.exe"
+    exe.write_text("", encoding="utf-8")
+    session.set_audiveris_path(str(exe))
+    with pytest.raises(SessionError):
+        session.set_audiveris_path(str(tmp_path / "nope.exe"))
+    assert session.view()["scanner"]["path"] == str(exe)
+    assert Settings.load().audiveris_path == str(exe)
+
+
+def test_configured_scanner_is_used(tmp_path):
+    exe = tmp_path / "MyAudiveris.exe"
+    exe.write_text("", encoding="utf-8")
+    seen = []
+
+    def command(exe_path, src, out):
+        seen.append(exe_path)
+        return [*FAKE, "-output", str(out), "--", "page" + src.suffix]
+
+    s = Session(scan_command=command)
+    try:
+        s.set_audiveris_path(str(exe))
+        s.open_bytes("page.pdf", b"x")
+        s.wait_for_scan(30)
+        assert seen == [exe] and s.scan_status() == IDLE
+    finally:
+        s.close()
+
+
+def test_wait_for_scan_without_a_scan(session):
+    session.wait_for_scan(0)
+    session.wait_for_scan()
