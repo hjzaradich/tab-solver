@@ -45,6 +45,9 @@ def test_held_bass_still_constrains_after_a_skipped_moment():
     bad = [f for f in sol.flags if f.kind == "unplayable"]
     assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (1,))]
     assert (sol.placements[2].string, sol.placements[2].fret) == (1, 5)
+    # A lone A4 would also choose string 1 fret 5, so only the alternatives show the F still
+    # constrains beat 3: without it, string 2 fret 10 and higher would be offered too.
+    assert [(a.string, a.fret) for a in sol.alternatives[2]] == [(1, 5)]
 
 def test_released_held_note_is_not_checked_against_later_moments():
     # B at beat 2 forces the F to be let go; the B at beat 3 must not clash with the F again

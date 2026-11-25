@@ -37,6 +37,24 @@ def test_first_alternative_is_the_chosen_placement():
         first, p = sol.alternatives[n.id][0], sol.placements[n.id]
         assert (first.string, first.fret, first.extra_cost) == (p.string, p.fret, 0.0)
 
+def test_flag_order_within_one_moment():
+    # beat 2 is a chord (B, E) that forces the held F to be let go, and both chord notes are close calls
+    sol = solve(Score.of([note(0, 41, 0, 4), note(1, 71, 1), note(2, 64, 1)]), G)
+    assert [(f.kind, f.reason, f.beat, f.note_ids) for f in sol.flags] == [
+        ("unplayable", "held_note", 2, (1, 2)),
+        ("close_call", "close_call", 2, (1,)),
+        ("close_call", "close_call", 2, (2,)),
+    ]
+
+def test_dropped_note_has_no_alternatives():
+    sol = solve(seq(48, 100, 50), G)
+    assert sorted(sol.alternatives) == [0, 2]
+
+def test_released_held_note_keeps_its_alternatives():
+    # the F is let go at beat 2, but keeps the list from the moment it started
+    sol = solve(Score.of([note(0, 41, 0, 4), note(1, 71, 1)]), G)
+    assert [(a.string, a.fret, a.extra_cost) for a in sol.alternatives[0]] == [(6, 1, 0.0)]
+
 def test_pinned_note_offers_only_its_pin():
     sol = solve(seq(64), G, pins={0: (2, 5)})
     assert [(a.string, a.fret) for a in sol.alternatives[0]] == [(2, 5)]
