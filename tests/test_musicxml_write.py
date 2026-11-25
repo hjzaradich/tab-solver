@@ -1,4 +1,6 @@
+import zipfile
 import xml.etree.ElementTree as ET
+import pytest
 from helpers import xml_note as n, xml_score
 from tabsolver.instrument import PRESETS
 from tabsolver.musicxml import read_score, write_tab
@@ -49,3 +51,44 @@ def test_notations_inserted_before_lyric(tmp_path):
 def test_output_has_xml_declaration(tmp_path):
     _, dst, _ = run(tmp_path, xml_score([n("C", 4)]))
     assert dst.read_bytes().startswith(b"<?xml")
+
+def test_mxl_source(tmp_path):
+    src, dst = tmp_path / "in.mxl", tmp_path / "out.musicxml"
+    with zipfile.ZipFile(src, "w") as z:
+        z.writestr("META-INF/container.xml",
+                   '<container><rootfiles><rootfile full-path="score.xml"/></rootfiles></container>')
+        z.writestr("score.xml", xml_score([n("C", 4) + n("D", 4)]))
+    write_tab(src, dst, solve(read_score(src, default_octave_shift=-1), G))
+    assert dst.read_bytes().startswith(b"<?xml")
+    assert frets(ET.parse(dst).getroot()) == [("5", "3"), ("4", "0")]
+
+def test_tab_goes_into_the_first_of_several_notations(tmp_path):
+    two = n("C", 4).replace("</note>", '<notations><slur type="start"/></notations>'
+                                       "<notations><fermata/></notations></note>")
+    _, _, root = run(tmp_path, xml_score([two]))
+    first, second = next(root.iter("note")).findall("notations")
+    assert (first.findtext("technical/string"), first.findtext("technical/fret")) == ("5", "3")
+    assert first.find("slur") is not None
+    assert second.find("technical") is None and second.find("fermata") is not None
+
+def test_unplaced_note_keeps_other_technical_children(tmp_path):
+    fingered = n("C", 8).replace("</note>", "<notations><technical><fingering>2</fingering>"
+                                            "<string>1</string><fret>9</fret></technical></notations></note>")
+    _, _, root = run(tmp_path, xml_score([fingered]))
+    technical = next(root.iter("note")).find("notations/technical")
+    assert [c.tag for c in technical] == ["fingering"]
+
+def test_unplaced_note_loses_emptied_notations(tmp_path):
+    stale = n("C", 8).replace("</note>", "<notations><technical><string>1</string><fret>9</fret>"
+                                         "</technical></notations></note>")
+    _, _, root = run(tmp_path, xml_score([stale]))
+    assert next(root.iter("note")).find("notations") is None
+
+def test_bad_part_index(tmp_path):
+    src = tmp_path / "in.musicxml"
+    src.write_text(xml_score([n("C", 4)]))
+    solution = solve(read_score(src), G)
+    with pytest.raises(ValueError, match="part 2 out of range; the score has 1 part"):
+        write_tab(src, tmp_path / "out.musicxml", solution, part=2)
+    with pytest.raises(ValueError, match="part 2 out of range; the score has 1 part"):
+        read_score(src, part=2)

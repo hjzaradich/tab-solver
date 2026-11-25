@@ -1,39 +1,87 @@
-"""MusicXML reader: turns one part of a score-partwise file into a ``Score``.
+"""MusicXML reading and tab writing.
 
-Responsible only for parsing (plain XML or zipped .mxl), timing, tie merging and
-the octave/transpose adjustment to sounding pitch. It knows nothing about strings
-or frets. Times are quarter notes (``Fraction``), pitches are sounding MIDI numbers.
+Reading turns one part of a score-partwise file into a ``Score``: parsing (plain
+XML or zipped .mxl), timing, tie merging and the octave/transpose adjustment to
+sounding pitch. Writing (``write_tab``) copies a file with <string>/<fret> added.
+It knows nothing about how strings and frets are chosen. Times are quarter notes
+(``Fraction``), pitches are sounding MIDI numbers.
+
+Every way a file can be unreadable raises ``ValueError`` with a short plain
+message (callers prefix it with the file name); a missing file stays ``OSError``.
 """
 from __future__ import annotations
 
 import zipfile
+import zlib
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
+from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element
 
 from .score import Note, Score
 
+if TYPE_CHECKING:  # only for the annotation: reading MusicXML must not need the solver
+    from .solver import Solution
+
 _SEMITONE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_BAD_MXL = "not a valid compressed MusicXML file"
 
 
 def _load_tree(path: Path) -> ET.ElementTree:
-    """Parse a .musicxml/.xml file, or the root score of a zipped .mxl, into an ElementTree."""
+    """Parse a .musicxml/.xml file, or the root score of a zipped .mxl, into an ElementTree.
+
+    Comments and processing instructions are dropped by the parser.
+    """
     path = Path(path)
-    if zipfile.is_zipfile(path):
+    try:
+        # A .mxl that is not a zip must fail as a bad .mxl, not as bad XML.
+        if path.suffix.lower() == ".mxl" or zipfile.is_zipfile(path):
+            return _load_mxl(path)
+        return ET.parse(path)
+    except ET.ParseError:
+        raise ValueError("not valid XML") from None
+
+
+def _load_mxl(path: Path) -> ET.ElementTree:
+    """The score a zipped .mxl points at through META-INF/container.xml."""
+    try:
         with zipfile.ZipFile(path) as z:
             container = ET.fromstring(z.read("META-INF/container.xml"))
             rootfile = container.find(".//rootfile")
             if rootfile is None or not rootfile.get("full-path"):
-                raise ValueError("mxl container.xml has no rootfile")
-            return ET.ElementTree(ET.fromstring(z.read(rootfile.get("full-path"))))
-    return ET.parse(path)
+                raise ValueError(_BAD_MXL)
+            data = z.read(rootfile.get("full-path"))
+    # KeyError: a member is missing; zlib.error/EOFError: a damaged member;
+    # ParseError: a broken container.xml (a broken score is reported as bad XML below).
+    except (zipfile.BadZipFile, KeyError, zlib.error, EOFError, ET.ParseError):
+        raise ValueError(_BAD_MXL) from None
+    return ET.ElementTree(ET.fromstring(data))
 
 
 def _text(el: Element, tag: str, default: str | None = None) -> str | None:
     child = el.find(tag)
     return child.text.strip() if child is not None and child.text else default
+
+
+def _number(text: str | None, message: str) -> Fraction:
+    """``text`` as an exact number; ``ValueError(message)`` when missing or not a number.
+
+    Fraction, not int: MusicXML allows decimal durations and divisions.
+    """
+    try:
+        return Fraction(text)
+    except (TypeError, ValueError, ZeroDivisionError):
+        raise ValueError(message) from None
+
+
+def _duration(el: Element, message: str) -> Fraction:
+    """The non-negative <duration> of ``el`` in divisions."""
+    value = _number(_text(el, "duration"), message)
+    if value < 0:
+        raise ValueError(message)
+    return value
 
 
 @dataclass
@@ -54,40 +102,45 @@ class _Pitched:
 
 def _written_pitch(note_el: Element) -> int:
     pitch = note_el.find("pitch")
-    alter_text = _text(pitch, "alter", "0")
-    alter = float(alter_text)
+    try:
+        alter = float(_text(pitch, "alter", "0"))
+        octave = int(_text(pitch, "octave"))
+        step = _SEMITONE[_text(pitch, "step")]
+    except (TypeError, ValueError, KeyError):
+        raise ValueError("a note has no usable pitch") from None
     if not alter.is_integer():
-        raise ValueError(f"non-integer <alter> {alter_text!r} is not supported")
-    return (12 * (int(_text(pitch, "octave")) + 1) + _SEMITONE[_text(pitch, "step")]
-            + int(alter))
+        raise ValueError(f"non-integer <alter> {_text(pitch, 'alter')!r} is not supported")
+    return 12 * (octave + 1) + step + int(alter)
 
 
 def _walk(part_el: Element) -> list[_Pitched]:
     """Resolve the timing of every pitched note of a part, in document order."""
     result: list[_Pitched] = []
     divisions = Fraction(1)
-    measure_start = Fraction(0)
-    cursor = Fraction(0)        # where the next non-chord note starts
-    furthest = Fraction(0)      # furthest cursor reached in this measure (across voices)
+    furthest = Fraction(0)      # furthest cursor reached so far (across voices)
     last_onset = Fraction(0)
-    for m in part_el.findall("measure"):
+    for position, m in enumerate(part_el.findall("measure"), start=1):
+        # A measure starts where the longest voice of the previous one ended.
         measure_start = furthest
-        cursor = furthest
-        number = m.get("number", "1")
+        cursor = furthest       # where the next non-chord note starts
+        number = m.get("number") or str(position)
         for el in m:
             if el.tag == "attributes":
                 d = _text(el, "divisions")
                 if d:
-                    divisions = Fraction(int(d))
+                    divisions = _number(d, "<divisions> is not a usable number")
+                    if divisions <= 0:
+                        raise ValueError("<divisions> is not a usable number")
             elif el.tag == "backup":
-                cursor -= Fraction(int(_text(el, "duration"))) / divisions
+                cursor -= _duration(el, "a <backup> has no usable duration") / divisions
             elif el.tag == "forward":
-                cursor += Fraction(int(_text(el, "duration"))) / divisions
+                cursor += _duration(el, "a <forward> has no usable duration") / divisions
                 furthest = max(furthest, cursor)
             elif el.tag == "note":
                 grace = el.find("grace") is not None
-                dur_text = _text(el, "duration")
-                dur = Fraction(int(dur_text)) / divisions if dur_text and not grace else Fraction(0)
+                # Grace notes take no time; every other note (and rest) must say how long it is.
+                dur = Fraction(0) if grace else (
+                    _duration(el, "a note has no usable duration") / divisions)
                 # A chord note shares the previous note's start and does not advance time.
                 onset = last_onset if el.find("chord") is not None else cursor
                 last_onset = onset
@@ -98,7 +151,6 @@ def _walk(part_el: Element) -> list[_Pitched]:
                     continue
                 result.append(_Pitched(len(result), el, _written_pitch(el), onset, dur,
                                        number, onset - measure_start + 1, grace))
-        furthest = max(furthest, cursor)
     return result
 
 
@@ -111,7 +163,9 @@ def _chains(notes: list[_Pitched]) -> list[list[_Pitched]]:
     nxt: dict[int, _Pitched] = {}
     claimed: set[int] = set()
     for n in notes:
-        if n.has_tie("start") and not n.grace:
+        # Only a note that takes time may claim the next one: two zero-length notes at one
+        # onset would otherwise claim each other, form a loop and both vanish from the chains.
+        if n.has_tie("start") and not n.grace and n.duration > 0:
             for cand in stops.get((n.pitch, n.onset + n.duration), []):
                 if cand.index not in claimed and cand.index != n.index:
                     nxt[n.index] = cand
@@ -144,12 +198,33 @@ def _shift(part_el: Element, octave_shift: int | None, default_octave_shift: int
         return octave_shift * 12
     tr = part_el.find(".//transpose")
     if tr is not None:
-        return int(_text(tr, "chromatic", "0")) + 12 * int(_text(tr, "octave-change", "0"))
+        try:
+            return int(_text(tr, "chromatic", "0")) + 12 * int(_text(tr, "octave-change", "0"))
+        except ValueError:
+            raise ValueError("a <transpose> has no usable number") from None
     clef = part_el.find(".//clef")
     # A clef-octave-change (e.g. treble 8vb) means the written octaves already sound right.
     if clef is not None and clef.find("clef-octave-change") is not None:
         return 0
     return default_octave_shift * 12
+
+
+def _score_root(tree: ET.ElementTree) -> Element:
+    """The root of a score-partwise document; any other document is a ValueError."""
+    root = tree.getroot()
+    if root.tag == "score-timewise":
+        raise ValueError("score-timewise MusicXML is not supported; export as score-partwise")
+    if root.tag != "score-partwise":
+        raise ValueError(f"not a MusicXML score (root element <{root.tag}>)")
+    return root
+
+
+def _select_part(root: Element, part: int) -> Element:
+    """The ``part``-th (0-based) <part> of a score; the one shared range check."""
+    parts = root.findall("part")
+    if not 0 <= part < len(parts):
+        raise ValueError(f"part {part} out of range; the score has {len(parts)} part(s)")
+    return parts[part]
 
 
 def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
@@ -159,15 +234,7 @@ def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
     Rests and unpitched notes are skipped, tied notes are merged (keeping the first
     note's id), and pitches are shifted to sounding pitch (see ``_shift``).
     """
-    root = _load_tree(path).getroot()
-    if root.tag == "score-timewise":
-        raise ValueError("score-timewise MusicXML is not supported; export as score-partwise")
-    if root.tag != "score-partwise":
-        raise ValueError(f"not a MusicXML score (root element <{root.tag}>)")
-    parts = root.findall("part")
-    if not 0 <= part < len(parts):
-        raise ValueError(f"part {part} out of range; the score has {len(parts)} part(s)")
-    part_el = parts[part]
+    part_el = _select_part(_score_root(_load_tree(path)), part)
     shift = _shift(part_el, octave_shift, default_octave_shift)
     notes = []
     for chain in _chains(_walk(part_el)):
@@ -209,20 +276,17 @@ def _set_tab(note_el: Element, string: int, fret: int) -> None:
     ET.SubElement(technical, "fret").text = str(fret)
 
 
-def write_tab(src: Path, dst: Path, solution, *, part: int = 0) -> None:
+def write_tab(src: Path, dst: Path, solution: Solution, *, part: int = 0) -> None:
     """Copy ``src`` to ``dst`` with <string>/<fret> added for every placed note.
 
     Every <note> of a placed note's tie chain gets the same string and fret (fret is
     relative to the capo). Notes that are not placed lose any <string>/<fret> they had.
     Everything else is left as read. ``src`` may be .mxl; ``dst`` is always plain UTF-8
-    XML with an XML declaration. A DOCTYPE in the source is not preserved (ElementTree
-    drops it). ``solution`` is a ``solver.Solution``.
+    XML with an XML declaration. The source's DOCTYPE, comments and processing
+    instructions are not preserved (ElementTree drops them when parsing).
     """
     tree = _load_tree(src)
-    parts = tree.getroot().findall("part")
-    if not 0 <= part < len(parts):
-        raise ValueError(f"part {part} out of range; the score has {len(parts)} part(s)")
-    part_el = parts[part]
+    part_el = _select_part(_score_root(tree), part)
     # A note's id is its index among the part's pitched notes in document order.
     index = {id(el): i for i, el in enumerate(e for e in part_el.iter("note")
                                               if e.find("pitch") is not None)}

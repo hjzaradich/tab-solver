@@ -1,5 +1,6 @@
 import xml.etree.ElementTree as ET
 from pathlib import Path
+import pytest
 from tabsolver.cli import main
 
 STUDY = Path(__file__).parent / "fixtures" / "study.musicxml"
@@ -38,4 +39,11 @@ def test_errors_return_2(tmp_path, capsys):
     assert main([str(tmp_path / "missing.musicxml")]) == 2
     assert main([str(STUDY), "--pin", "0:1:3"]) == 2
     assert main([str(STUDY), "--instrument", "guitar", "--tuning", "E2 A2"]) == 2
+    assert "error:" in capsys.readouterr().err
+
+@pytest.mark.parametrize("name, data", [("garbage.musicxml", b"hello"), ("garbage.mxl", b"not a zip")])
+def test_unreadable_file_returns_2(tmp_path, capsys, name, data):
+    bad = tmp_path / name
+    bad.write_bytes(data)
+    assert main([str(bad)]) == 2
     assert "error:" in capsys.readouterr().err
