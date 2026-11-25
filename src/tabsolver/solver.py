@@ -7,8 +7,10 @@ and stepping from one shape to the next costs ``move_cost`` (infinite when a hel
 note would have to move). Moments that cannot be played are flagged and their
 offending notes dropped; no note is ever moved or re-pitched to make things fit.
 
-The per-segment search data (``_Segment``) is kept private so the alternatives
-pass can reuse it.
+After the forward pass, a backward pass over each segment gives, for every
+shape, the cheapest cost from that shape to the segment's end. Forward plus
+backward is the best whole-segment cost through that shape, which yields each
+note's ``Alternative`` list and its ``close_call`` flag.
 """
 from __future__ import annotations
 
@@ -45,10 +47,14 @@ class Alternative:
 
 @dataclass(frozen=True)
 class Solution:
-    """The solver's answer. Unplaced notes have no entry in ``placements``."""
+    """The solver's answer. Unplaced notes have no entry in ``placements`` or ``alternatives``.
+
+    ``alternatives[note_id]`` starts with the chosen placement (``extra_cost == 0.0``),
+    then every other playable spot sorted by ``(extra_cost, string, fret)``.
+    """
     placements: dict[int, Placement]            # placed notes only
-    flags: list[Flag]                           # in moment order
-    alternatives: dict[int, list[Alternative]]  # filled in Task 8; {} for now
+    flags: list[Flag]                           # in moment order; unplayable before close calls
+    alternatives: dict[int, list[Alternative]]  # placed notes only
     total_cost: float
 
 
@@ -103,20 +109,31 @@ def solve(score: Score, inst: Instrument, weights: Weights = Weights(),
     """
     notes = {n.id: n for n in score.notes}
     _check_pins(pins, notes, inst)
-    segments, flags = _solve_segments(score, inst, weights, pins, notes)
+    segments, unplayable = _solve_segments(score, inst, weights, pins, notes)
 
     placements: dict[int, Placement] = {}
+    alternatives: dict[int, list[Alternative]] = {}
+    close_calls: list[tuple[int, Flag]] = []
     total = 0.0
     for seg in segments:
         path, cost = seg.best_path()
         total += cost
-        for moment, shapes, i in zip(seg.moments, seg.shapes, path):
+        to_go = _backward(seg, weights)
+        for k, (moment, shapes, i) in enumerate(zip(seg.moments, seg.shapes, path)):
             starting = set(moment.starting)
             # Held notes are in the shape too, but they keep the spot chosen where they started.
+            # Placements are sorted by note id, so close calls come out in note-id order.
             for p in shapes[i].placements:
                 if p.note_id in starting:
                     placements[p.note_id] = p
-    return Solution(placements, flags, {}, total)
+                    alts = _alternatives(seg, to_go, k, p, cost)
+                    alternatives[p.note_id] = alts
+                    if len(alts) > 1 and alts[1].extra_cost <= weights.close_call_margin:
+                        close_calls.append((moment.index, _close_call(notes[p.note_id], alts)))
+
+    # Stable sort by moment: within one moment the unplayable flags (listed first) stay first.
+    flags = [f for _, f in sorted(unplayable + close_calls, key=lambda mf: mf[0])]
+    return Solution(placements, flags, alternatives, total)
 
 
 def _check_pins(pins: Pins | None, notes: dict[int, Note], inst: Instrument) -> None:
@@ -129,10 +146,13 @@ def _check_pins(pins: Pins | None, notes: dict[int, Note], inst: Instrument) -> 
 
 
 def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | None,
-                    notes: dict[int, Note]) -> tuple[list[_Segment], list[Flag]]:
-    """Forward pass: split the score into segments, fill their cost layers, collect flags."""
+                    notes: dict[int, Note]) -> tuple[list[_Segment], list[tuple[int, Flag]]]:
+    """Forward pass: split the score into segments, fill their cost layers, collect flags.
+
+    Each flag is returned with the index of its moment, so later flags can be merged in order.
+    """
     segments: list[_Segment] = []
-    flags: list[Flag] = []
+    flags: list[tuple[int, Flag]] = []
     dropped: set[int] = set()
     seg = _Segment()
 
@@ -143,7 +163,7 @@ def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | Non
         if shapes:
             sc = [shape_cost(s, inst, w) for s in shapes]
             if not seg.moments:
-                seg.append(m, shapes, sc, sc, [None] * len(shapes))
+                seg = _start_segment(m, shapes, sc)
                 continue
             costs, back = _step(seg.shapes[-1], seg.costs[-1], shapes, sc, w)
             if any(c < math.inf for c in costs):
@@ -152,24 +172,30 @@ def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | Non
         shapes = shapes_for(new, inst, pins) if held else []
         if shapes:
             # The new notes fit on their own: let go of the held notes and start afresh.
-            flags.append(_flag(new, "held_note",
-                               f"{_names(held)} would have to be let go to play {_names(new)}"))
+            flags.append((m.index, _flag(
+                new, "held_note", f"{_names(held)} would have to be let go to play {_names(new)}")))
             dropped.update(n.id for n in held)
             segments.append(seg)
-            sc = [shape_cost(s, inst, w) for s in shapes]
-            seg = _Segment()
-            seg.append(m, shapes, sc, sc, [None] * len(shapes))
+            seg = _start_segment(m, shapes, [shape_cost(s, inst, w) for s in shapes])
         else:
             # The new notes cannot be played at all; held notes ring on undisturbed.
             reason = why_unplayable(new, inst, pins)
             named = [n for n in new if not inst.positions(n.pitch)] if reason == "out_of_range" else new
-            flags.append(_flag(new, reason,
-                               _MESSAGES[reason].format(names=_names(named), inst=inst.name)))
+            flags.append((m.index, _flag(
+                new, reason, _MESSAGES[reason].format(names=_names(named), inst=inst.name))))
             dropped.update(n.id for n in new)
 
     if seg.moments:
         segments.append(seg)
     return segments, flags
+
+
+def _start_segment(m: Moment, shapes: list[Shape], shape_costs: list[float]) -> _Segment:
+    """A new segment whose first layer is ``m``: each shape's path cost is just its own cost."""
+    seg = _Segment()
+    # A copy, so the path-cost layer and the shape-cost layer never alias each other.
+    seg.append(m, shapes, shape_costs, list(shape_costs), [None] * len(shapes))
+    return seg
 
 
 def _step(prev_shapes: list[Shape], prev_costs: list[float], shapes: list[Shape],
@@ -186,6 +212,61 @@ def _step(prev_shapes: list[Shape], prev_costs: list[float], shapes: list[Shape]
         costs.append(best + sc)
         back.append(arg)
     return costs, back
+
+
+def _backward(seg: _Segment, w: Weights) -> list[list[float]]:
+    """Backward pass, the mirror of ``_step``: cheapest cost from each shape to the segment's end.
+
+    ``to_go[k][i]`` excludes ``shapes[k][i]``'s own cost (``costs`` already includes it),
+    so ``costs[k][i] + to_go[k][i]`` is the best whole-segment cost through that shape.
+    """
+    last = len(seg.moments) - 1
+    to_go: list[list[float]] = [[] for _ in seg.moments]
+    to_go[last] = [0.0] * len(seg.shapes[last])
+    for k in range(last - 1, -1, -1):
+        next_layer = list(zip(seg.shapes[k + 1], seg.shape_costs[k + 1], to_go[k + 1]))
+        for s in seg.shapes[k]:
+            best = math.inf
+            for t, tc, tg in next_layer:
+                c = move_cost(s, t, w) + tc + tg
+                if c < best:
+                    best = c
+            to_go[k].append(best)
+    return to_go
+
+
+def _alternatives(seg: _Segment, to_go: list[list[float]], k: int, chosen: Placement,
+                  segment_best: float) -> list[Alternative]:
+    """Every spot the note of ``chosen`` could take at moment ``k``, chosen spot first.
+
+    Shapes are grouped by the note's ``(string, fret)`` (fingers do not make a different
+    alternative); each group's cost is its cheapest finite whole-segment total.
+    """
+    group_best: dict[tuple[int, int], float] = {}
+    for shape, forward, backward in zip(seg.shapes[k], seg.costs[k], to_go[k]):
+        total = forward + backward
+        if total == math.inf:
+            continue
+        p = next(p for p in shape.placements if p.note_id == chosen.note_id)
+        spot = (p.string, p.fret)
+        if total < group_best.get(spot, math.inf):
+            group_best[spot] = total
+
+    chosen_spot = (chosen.string, chosen.fret)
+    # forward + backward and the segment's best are sums in different orders, so they can differ
+    # in the last bits: round away that noise, and put the chosen spot first at exactly 0.0
+    # rather than trusting float luck or sort order.
+    others = sorted((max(0.0, round(total - segment_best, 9)), s, f)
+                    for (s, f), total in group_best.items() if (s, f) != chosen_spot)
+    return [Alternative(*chosen_spot, 0.0)] + [Alternative(s, f, extra) for extra, s, f in others]
+
+
+def _close_call(note: Note, alts: list[Alternative]) -> Flag:
+    """A close-call flag: the chosen spot for ``note`` and its runner-up."""
+    first, second = alts[0], alts[1]
+    message = (f"{pitch_letter(note.pitch)} on string {first.string} fret {first.fret}; "
+               f"also string {second.string} fret {second.fret} (+{second.extra_cost:.1f})")
+    return Flag("close_call", "close_call", note.measure, note.beat, (note.id,), message)
 
 
 def _argmin(values: list[float]) -> int:

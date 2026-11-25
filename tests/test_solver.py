@@ -38,6 +38,22 @@ def test_held_note_that_must_be_released_is_flagged():
     assert (sol.placements[0].string, sol.placements[0].fret) == (6, 1)
     assert 1 in sol.placements
 
+def test_held_bass_still_constrains_after_a_skipped_moment():
+    # beat 2 is out of range and dropped; the low F still rings into beat 3
+    score = Score.of([note(0, 41, 0, 4), note(1, 100, 1), note(2, 69, 2)])
+    sol = solve(score, G)
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (1,))]
+    assert (sol.placements[2].string, sol.placements[2].fret) == (1, 5)
+
+def test_released_held_note_is_not_checked_against_later_moments():
+    # B at beat 2 forces the F to be let go; the B at beat 3 must not clash with the F again
+    score = Score.of([note(0, 41, 0, 4), note(1, 71, 1), note(2, 71, 2)])
+    sol = solve(score, G)
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("held_note", (1,))]
+    assert sorted(sol.placements) == [0, 1, 2]
+
 def test_out_of_range_note_is_flagged_and_left_untabbed():
     sol = solve(seq(48, 100, 50), G)
     bad = [f for f in sol.flags if f.kind == "unplayable"]
