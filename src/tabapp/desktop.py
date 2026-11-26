@@ -38,8 +38,9 @@ _OPEN_TYPES = (
     + ";".join("*" + s for s in SCAN_SUFFIXES) + ")",
     "All files (*.*)",
 )
-_SCANNER_TYPES = ("Audiveris (Audiveris.exe;*.exe)", "All files (*.*)")
-_SAVE_LABELS = {".txt": "Text tab", ".musicxml": "MusicXML", ".tabproj": "Tab Solver project"}
+# pywebview accepts only "Description (*.ext;*.ext)" filters: a file name inside is rejected.
+_SCANNER_TYPES = ("Programs (*.exe)", "All files (*.*)")
+_SAVE_LABELS = {".txt": "Text", ".musicxml": "MusicXML", ".tabproj": "Tab Solver project"}
 _BRIDGE_METHODS = ("choose_scanner", "open_dialog", "open_external", "save_dialog")
 
 
@@ -133,8 +134,7 @@ class Bridge:
         if url != AUDIVERIS_URL:
             log.warning("refused to open external URL %r", url)
             return False
-        webbrowser.open(url)
-        return True
+        return bool(webbrowser.open(url))
 
 
 def _create_window(webview, session: Session, server: AppServer):
@@ -172,9 +172,11 @@ _JS_NOTES = (
     "return {notes: n.length, frets: n.filter(function (e) { return /[0-9]/.test(e.textContent); }).length}; })()")
 
 
-def _poll(fn: Callable[[], object], timeout: float, what: str, interval: float = 0.1):
-    """Call ``fn`` until it returns something truthy; TimeoutError naming ``what`` otherwise."""
-    deadline = time.monotonic() + timeout
+def _poll(fn: Callable[[], object], deadline: float, what: str, interval: float = 0.1):
+    """Call ``fn`` until it returns something truthy; TimeoutError naming ``what`` at ``deadline``.
+
+    ``deadline`` is a ``time.monotonic()`` value shared by the whole self-test.
+    """
     while True:
         value = fn()
         if value:
@@ -184,35 +186,38 @@ def _poll(fn: Callable[[], object], timeout: float, what: str, interval: float =
         time.sleep(interval)
 
 
-def _gather(window, timeout: float) -> dict:
-    """Probe the loaded page through ``window.evaluate_js``; see ``window_selftest``."""
+def _gather(window, deadline: float, info: dict) -> None:
+    """Probe the loaded page through ``window.evaluate_js``, filling ``info`` as facts arrive.
+
+    Facts gathered before a failure stay in ``info``.
+    """
     ev = window.evaluate_js
-    _poll(lambda: ev("document.readyState") == "complete", timeout, "the page to load")
-    info: dict = {"title": ev("document.title"), "has_tab": bool(ev("document.getElementById('tab') !== null"))}
-    info["bridge_methods"] = _poll(lambda: ev(_JS_BRIDGE_METHODS), timeout, "the bridge")
+    _poll(lambda: ev("document.readyState") == "complete", deadline, "the page to load")
+    info["title"] = ev("document.title")
+    info["has_tab"] = bool(ev("document.getElementById('tab') !== null"))
+    info["bridge_methods"] = _poll(lambda: ev(_JS_BRIDGE_METHODS), deadline, "the bridge")
     ev(_JS_START_ROUNDTRIP)
-    answer = _poll(lambda: ev("window.__roundtrip"), timeout, "the bridge call to answer")
+    answer = _poll(lambda: ev("window.__roundtrip"), deadline, "the bridge call to answer")
     info["bridge_roundtrip"] = answer["v"]
     ev("document.getElementById('sample-button').click(); true")
-    counts = {"notes": 0, "frets": 0}
+    info["sample_opened"], info["notes_drawn"] = False, 0
 
     def drawn() -> bool:
-        counts.update(ev(_JS_NOTES) or {})
-        return counts["frets"] > 0
+        counts = ev(_JS_NOTES) or {}
+        info["notes_drawn"] = counts.get("notes", 0)
+        info["sample_opened"] = counts.get("frets", 0) > 0
+        return info["sample_opened"]
 
     try:
-        _poll(drawn, timeout, "the sample piece to be drawn")
+        _poll(drawn, deadline, "the sample piece to be drawn")
     except TimeoutError:
-        pass
-    info["sample_opened"] = counts["frets"] > 0
-    info["notes_drawn"] = counts["notes"]
-    return info
+        pass  # reported as sample_opened False, which fails the check below
 
 
 def _selftest_ok(info: dict) -> bool:
     """Whether the gathered facts show a working window."""
     return (info.get("title") == WINDOW_TITLE and info.get("has_tab") is True
-            and set(_BRIDGE_METHODS) <= set(info.get("bridge_methods") or ())
+            and sorted(info.get("bridge_methods") or ()) == sorted(_BRIDGE_METHODS)
             and info.get("bridge_roundtrip") is False and info.get("sample_opened") is True)
 
 
@@ -220,10 +225,13 @@ def window_selftest(session: Session, server: AppServer, timeout: float = 30.0) 
     """Open the real window, check the page and bridge work inside it, close it.
 
     Returns the facts gathered (``title``, ``has_tab``, ``bridge_methods``,
-    ``bridge_roundtrip``, ``sample_opened``, ``notes_drawn``) plus ``ok`` and, on
+    ``bridge_roundtrip``, ``sample_opened``, ``notes_drawn``; those reached before a
+    failure are kept) within ``timeout`` seconds in total, plus ``ok`` and, on
     failure, ``error``. It never raises.
     """
     result: dict = {}
+    # One deadline for the whole test, so a slow step cannot stretch it step by step.
+    deadline = time.monotonic() + timeout
     try:
         import webview
 
@@ -231,7 +239,7 @@ def window_selftest(session: Session, server: AppServer, timeout: float = 30.0) 
 
         def probe() -> None:
             try:
-                result.update(_gather(window, timeout))
+                _gather(window, deadline, result)
             except Exception as e:
                 log.exception("window self-test failed")
                 result["error"] = f"{type(e).__name__}: {e}"

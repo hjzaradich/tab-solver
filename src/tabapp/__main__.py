@@ -99,12 +99,17 @@ def _run_selftest(args: argparse.Namespace) -> int:
     if not webview_available():
         result = {"ok": False, "error": "pywebview is not installed"}
     else:
-        session, server = start_app(args)
         try:
-            result = window_selftest(session, server)
-        finally:
-            server.stop()
-            session.close()
+            session, server = start_app(args)
+        except Exception as e:
+            log.exception("window self-test could not start the app")
+            result = {"ok": False, "error": repr(e)}
+        else:
+            try:
+                result = window_selftest(session, server)
+            finally:
+                server.stop()
+                session.close()
     out.write_text(json.dumps(result, indent=2), encoding="utf-8")
     print(json.dumps(result))
     return 0 if result["ok"] else 1
@@ -180,6 +185,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         server.stop()
         session.close()
     return 0
+
 
 if __name__ == "__main__":
     sys.exit(main())

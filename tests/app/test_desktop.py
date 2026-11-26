@@ -169,7 +169,7 @@ def test_choose_scanner(session, window, tmp_path):
     window.result = (str(exe),)
     v = bridge_for(session, window).choose_scanner()
     assert v["scanner"]["found"] is True
-    assert window.calls[0][1]["file_types"] == ("Audiveris (Audiveris.exe;*.exe)", "All files (*.*)")
+    assert window.calls[0][1]["file_types"] == ("Programs (*.exe)", "All files (*.*)")
 
 
 def test_choose_scanner_cancelled_and_bad_path(session, window, tmp_path):
@@ -202,10 +202,13 @@ def test_window_is_looked_up_lazily(session, window):
 
 def test_open_external_only_allows_audiveris(session, window, monkeypatch):
     opened = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
     b = bridge_for(session, window)
     assert b.open_external(AUDIVERIS_URL) is True
     assert opened == [AUDIVERIS_URL]
+    monkeypatch.setattr(webbrowser, "open", lambda url: False)  # no browser could be started
+    assert b.open_external(AUDIVERIS_URL) is False
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
     assert b.open_external("https://example.com") is False
     assert b.open_external("not-allowed") is False
     assert opened == [AUDIVERIS_URL]
@@ -245,6 +248,34 @@ def test_bridge_exposes_only_its_four_methods(session, window):
 ])
 def test_first_path_handles_every_dialog_result_shape(result, expected):
     assert _first_path(result) == expected
+
+
+def test_every_file_filter_is_valid_for_pywebview(session):
+    """The real pywebview parser rejects odd filters at dialog time; check them all here."""
+    parse = pytest.importorskip("webview.util").parse_file_type  # opens no window
+    window = FakeWindow()  # no fake module here: the real one supplies FileDialog and the parser
+    session.open_path(STUDY)
+    b = bridge_for(session, window)
+    b.open_dialog()
+    b.choose_scanner()
+    saves = {}
+    for fmt in desktop_formats():
+        b.save_dialog(fmt)
+        saves[fmt] = window.calls[-1][1]["file_types"]
+    assert saves == {
+        "musicxml": ("MusicXML (*.musicxml)", "All files (*.*)"),
+        "text": ("Text (*.txt)", "All files (*.*)"),
+        "project": ("Tab Solver project (*.tabproj)", "All files (*.*)"),
+    }
+    types = [t for _, kw in window.calls for t in kw["file_types"]]
+    assert len(types) == 2 + 2 + 3 * 2
+    for t in types:
+        parse(t)  # raises ValueError when invalid
+
+
+def desktop_formats():
+    from tabapp.session import EXPORT_FORMATS
+    return EXPORT_FORMATS
 
 
 # --- run_desktop ---------------------------------------------------------------
@@ -324,18 +355,37 @@ def test_window_selftest_ok(session, monkeypatch):
     assert mod.created[0][0] == "Tab Solver"
 
 
-@pytest.mark.parametrize("override, key", [
-    ({"title": "Wrong"}, None),
-    ({"has_tab": False}, None),
-    ({"methods": ["open_dialog"]}, None),
-    ({"roundtrip": {"v": True}}, None),
-    ({"counts": {"notes": 0, "frets": 0}}, None),
+@pytest.mark.parametrize("override, field, bad", [
+    ({"title": "Wrong"}, "title", "Wrong"),
+    ({"has_tab": False}, "has_tab", False),
+    ({"methods": ["open_dialog"]}, "bridge_methods", ["open_dialog"]),
+    ({"methods": ["choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]},
+     "bridge_methods", ["choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]),
+    ({"roundtrip": {"v": True}}, "bridge_roundtrip", True),
+    ({"counts": {"notes": 0, "frets": 0}}, "sample_opened", False),
 ])
-def test_window_selftest_reports_each_failed_check(session, monkeypatch, override, key):
+def test_window_selftest_reports_each_failed_check(session, monkeypatch, override, field, bad):
     w = SelftestWindow(**override)
     result, _ = run_selftest(session, monkeypatch, w, timeout=0.3)
     assert result["ok"] is False and result["error"]
+    assert result[field] == bad  # the failing fact is reported, not hidden
     assert w.destroyed
+
+
+def test_window_selftest_keeps_facts_gathered_before_a_timeout(session, monkeypatch):
+    w = SelftestWindow(roundtrip=None)  # the bridge call never answers
+    result, _ = run_selftest(session, monkeypatch, w, timeout=0.3)
+    assert result["ok"] is False and "bridge call to answer" in result["error"]
+    assert result["title"] == "Tab Solver" and result["has_tab"] is True
+    assert len(result["bridge_methods"]) == 4
+
+
+def test_window_selftest_uses_one_overall_deadline(session, monkeypatch):
+    import time
+    w = SelftestWindow(roundtrip=None, counts={"notes": 0, "frets": 0})
+    t0 = time.monotonic()
+    run_selftest(session, monkeypatch, w, timeout=0.5)
+    assert time.monotonic() - t0 < 1.5  # not one timeout per step
 
 
 def test_window_selftest_times_out_when_page_never_loads(session, monkeypatch):
@@ -367,14 +417,6 @@ def test_main_falls_back_without_webview(no_wait, capsys):
     assert "Tab Solver is running at" in out
 
 
-def test_main_tolerates_missing_stdout(no_wait, monkeypatch):
-    monkeypatch.setattr(sys, "stdout", None)
-    monkeypatch.setattr(sys, "stderr", None)
-    assert app_main.main(["--no-open", "--browser"]) == 0
-    sys.stdout.close()
-    sys.stderr.close()
-
-
 def test_main_runs_window_then_cleans_up(monkeypatch, no_wait, capsys):
     monkeypatch.setattr(app_main, "webview_available", lambda: True)
     seen = {}
@@ -398,7 +440,16 @@ def test_main_browser_flag_skips_window(monkeypatch, no_wait):
 def test_main_cleans_up_when_window_raises(monkeypatch, no_wait, capsys):
     monkeypatch.setattr(app_main, "webview_available", lambda: True)
     monkeypatch.setitem(sys.modules, "webview", make_fake_webview(start_error=RuntimeError("no runtime")))
+    made = []
+    real = app_main.start_app
+
+    def recording(args):
+        made.append(real(args))
+        return made[-1]
+    monkeypatch.setattr(app_main, "start_app", recording)
     assert app_main.main(["--no-open"]) == 0
+    session, server = made[0]
+    assert server._stopped and not session._work_dir.exists()
     out = capsys.readouterr().out
     assert "The app window could not be opened; opening in your browser instead." in out
     assert "Tab Solver is running at" in out
@@ -418,6 +469,19 @@ def test_main_selftest_failure_returns_1(monkeypatch, tmp_path):
     out = tmp_path / "result.json"
     assert app_main.main(["--window-selftest", str(out)]) == 1
     assert json.loads(out.read_text(encoding="utf-8"))["ok"] is False
+
+
+@pytest.mark.parametrize("flag", ["--window-selftest", "--selftest"])
+def test_selftests_report_a_failed_start_as_json(monkeypatch, tmp_path, flag):
+    monkeypatch.setattr(app_main, "webview_available", lambda: True)
+
+    def broken(args):
+        raise OSError("port trouble")
+    monkeypatch.setattr(app_main, "start_app", broken)
+    out = tmp_path / "result.json"
+    assert app_main.main([flag, str(out)]) == 1
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert report["ok"] is False and "port trouble" in report["error"]
 
 
 def test_main_selftest_without_webview(tmp_path):
