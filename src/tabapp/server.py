@@ -333,6 +333,10 @@ class _Handler(BaseHTTPRequestHandler):
 class AppServer:
     """A local server for one ``Session``: ``start()`` serves, ``stop()`` shuts down."""
 
+    #: Seconds between ``serve_forever``'s shutdown checks. WHY small: ``stop()`` waits up to
+    #: one interval, and the library default (0.5 s) made every start/stop cost half a second.
+    POLL_INTERVAL = 0.05
+
     def __init__(self, httpd: _Httpd, token: str) -> None:
         self._httpd = httpd
         self._thread: threading.Thread | None = None
@@ -345,7 +349,8 @@ class AppServer:
         """Serve requests in a daemon thread; returns at once."""
         if self._thread is None and not self._stopped:
             self._thread = threading.Thread(
-                target=self._httpd.serve_forever, name="tabapp-http", daemon=True)
+                target=self._httpd.serve_forever, kwargs={"poll_interval": self.POLL_INTERVAL},
+                name="tabapp-http", daemon=True)
             self._thread.start()
 
     def stop(self) -> None:

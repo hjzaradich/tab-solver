@@ -501,3 +501,15 @@ def test_html_needs_local_host(srv, monkeypatch, tmp_path):
     (tmp_path / "a.css").write_bytes(b"x")
     monkeypatch.setattr(server_mod, "web_dir", lambda: tmp_path)
     assert raw(srv, "GET", "/a.css", token=None, headers={"Host": "evil.example"}).status == 200
+
+
+# --- final fix wave ---
+
+def test_stop_is_quick(sess):
+    """N: serve_forever polls every POLL_INTERVAL seconds, so stop() returns at once."""
+    assert server_mod.AppServer.POLL_INTERVAL <= 0.05
+    s = make_server(sess)
+    s.start()
+    t0 = time.perf_counter()
+    s.stop()
+    assert time.perf_counter() - t0 < 0.3
