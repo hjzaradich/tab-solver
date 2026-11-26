@@ -89,6 +89,10 @@ class SessionError(Exception):
     """A command failed; the message is written for the player and is safe to show."""
 
 
+class StaleError(SessionError):
+    """The command was made for another version of the music (see ``Session._check_revision``)."""
+
+
 @dataclass(frozen=True)
 class _Document:
     """What the open document is, as opposed to what was computed from it."""
@@ -685,7 +689,7 @@ class Session:
         if revision is None or self._loaded is None:
             return
         if type(revision) is not int or revision != self._revision:
-            raise SessionError(_STALE)
+            raise StaleError(_STALE)
 
     def pin(self, note_id: int, string: int, fret: int, *, revision: int | None = None) -> dict:
         """Force a note onto ``(string, fret)`` and re-solve."""

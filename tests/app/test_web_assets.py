@@ -214,13 +214,53 @@ def test_music_panel_is_in_the_left_panel_under_the_instrument():
 def test_page_sends_the_correction_commands():
     app = _text("app.js")
     assert re.search(r'post\("/api/edit",', app)
-    assert 'post("/api/undo")' in app and 'post("/api/redo")' in app
+    assert 'post("/api/undo"' in app and 'post("/api/redo"' in app
     for op in ('op: "move"', 'op: "accidental"', 'op: "delete"', 'op: "add"', 'op: "key"', 'op: "clef"'):
         assert op in app, op
     # The view says which note to keep selected, and which clef and key to show.
     for word in ("focus_note", "clef_choices", "key_choices", "clef_choice", "edits.can_undo",
                  "edits.can_redo", "ctrlKey", "shiftKey", '"Delete"', '"ArrowUp"', '"ArrowDown"'):
         assert word in app, word
+
+
+def _function(js: str, name: str) -> str:
+    match = re.search(rf"function {name}\([^)]*\) \{{(.*?)\n\}}", js, re.S)
+    assert match, name
+    return match.group(1)
+
+
+def test_held_keys_do_not_pile_up_corrections():
+    app = _text("app.js")
+    for name in ("onPopoverKey", "onHistoryKey"):
+        assert "event.repeat" in _function(app, name), name
+    # At most one keyboard correction waits; extras are dropped.
+    assert "keyWaiting" in _function(app, "queueKey")
+
+
+def test_commands_name_the_revision_they_were_made_for():
+    app = _text("app.js")
+    for path in ("/api/pin", "/api/unpin", "/api/clear-pins", "/api/edit", "/api/undo", "/api/redo",
+                 "/api/external/load"):
+        calls = re.findall(rf'post\("{re.escape(path)}"[^)]*\)', app)
+        assert calls and all("revision" in c or "withRevision" in c for c in calls), (path, calls)
+    # A refused stale command fetches the state again; another document closes the popover.
+    assert "error.stale" in _function(app, "runCommand") and "getState" in _function(app, "runCommand")
+    assert "document.id" in app or "doc.id" in app
+    assert "stale" in _text("api.js") and "409" in _text("api.js")
+
+
+def test_delete_moves_focus_without_the_popover_and_disabled_history_buttons_do_nothing():
+    app = _text("app.js")
+    assert "focus_only" in app
+    history = _function(app, "stepHistory")
+    assert "can_undo" in history and "return;" in history.split("runCommand")[0]
+
+
+def test_clef_hint_comes_from_the_view():
+    html = _text("index.html")
+    music = _section(html, "music-panel")
+    assert music.index('id="clef-select"') < music.index('id="clef-hint"') < music.index('id="key-select"')
+    assert "clef_hint" in _text("app.js")
 
 
 def test_page_sends_the_display_command():
@@ -249,7 +289,7 @@ def test_musescore_controls():
 
 def test_page_sends_the_musescore_commands():
     app = _text("app.js")
-    for route in ('post("/api/external/start")', 'post("/api/external/load")', 'post("/api/external/end")'):
+    for route in ('post("/api/external/start")', 'post("/api/external/load"', 'post("/api/external/end")'):
         assert route in app, route
     assert 'request("GET", "/api/external")' in _text("api.js")
     # The banner text, the state and whether MuseScore was found all come from the view.

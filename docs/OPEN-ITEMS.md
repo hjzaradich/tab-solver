@@ -86,8 +86,9 @@ why it matters. Remove a line when it is done.
 - **One key and one clef for the whole part** — `set_key` and `set_clef` replace every key and staff-1 clef; a key or clef change in the middle of a piece cannot be made or kept.
 - **No per-staff clefs** — `set_clef` sets staff 1 only; other staves keep theirs.
 - **No double sharps or flats from the popover** — they are read, drawn and kept, but only ♯ ♭ ♮ and None can be set.
-- **A chord head's replacement takes its length** — deleting the first note of a chord whose next member has another length gives that member the deleted note's length (`_promote`), so time does not shift.
-- **Clef in force is decided per measure** — `set_clef` keeps positions under the clef that starts each measure; a clef change in the middle of a bar is taken as starting with that bar.
+- **A chord head's replacement takes its length** — deleting the first note of a chord whose next member has another length gives that member the deleted note's length, type and dots (`_promote`), so time does not shift; the member's own length is lost.
+- **Keys and accidentals per staff in the drawing** — the sheet music (`src/tabapp/notation.py`) takes the key per measure from staff 1, while the corrector reads keys per staff and from the attributes before each note; they agree for one key per piece, which is what corrections write.
+- **The sheet music can disagree with a file's stored pitch** — where a file's `<alter>` contradicts its signs (a tie's sharp not carried on, a scanner slip), the corrector leaves the stored pitch (C1) and the drawing shows the signs; flagging such notes would help the player find them.
 
 ## Window (`src/tabapp/desktop.py`)
 

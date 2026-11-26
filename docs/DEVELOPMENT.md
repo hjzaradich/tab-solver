@@ -332,9 +332,9 @@ Corrections change written symbols and let the pitches be derived again; keep it
    `ValueError` sentence, nothing written), make an `_Edit`, change `edit.symbols` (written
    step, octave, printed accidental) and/or the tree, and end with `edit.finish(dst)` (it
    re-derives every alteration, writes the file and builds the id map; pass `created=` for
-   a new note). Never change timing. Test in `tests/test_musicxml_edit.py` with `run()`,
-   which checks the id map against `read_score` and that `read_notation` still reads the
-   result; also check that unrelated elements are untouched (`without_notes`, `xml_of`).
+   a new note). Never change timing. Test in `tests/test_musicxml_edit.py` with `run(..., changed={...})`,
+   which checks the id map against `read_score`, that `read_notation` still reads the
+   result, and that only the notes in `changed` changed their sounding pitch (`check_pitches`); also check that unrelated elements are untouched (`without_notes`, `xml_of`).
    Shared engraving rules (keys, clefs, accidentals) belong in `src/tabsolver/written.py`.
 2. The op: a branch in `parse_correction` (`src/tabapp/corrections.py`) with an exact key
    set, its log text and its `focus_on` (`"same"`, `"new"` or None). `Session.edit` needs

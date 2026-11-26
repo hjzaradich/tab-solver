@@ -143,8 +143,9 @@
       <div id="music-form" class="form">
         <label class="field">
           <span class="field-label">Clef</span>
-          <select id="clef-select" name="clef"></select>
+          <select id="clef-select" name="clef" aria-describedby="clef-hint"></select>
         </label>
+        <p id="clef-hint" class="help" hidden></p>
         <label class="field">
           <span class="field-label">Key signature</span>
           <select id="key-select" name="key"></select>

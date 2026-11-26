@@ -20,7 +20,7 @@ from pathlib import PurePosixPath
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 from tabapp.resources import web_dir
-from tabapp.session import Session, SessionError
+from tabapp.session import Session, SessionError, StaleError
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +161,9 @@ class _Handler(BaseHTTPRequestHandler):
         except SessionError as e:
             # One line, no traceback: the session already logged a wrapped error with its own.
             log.info("request failed: %s", e)
-            self._reply_json(400, {"error": str(e)})
+            # 409 for a command made for another version of the music, so the page fetches
+            # the state again; every other refusal is a 400.
+            self._reply_json(409 if isinstance(e, StaleError) else 400, {"error": str(e)})
         except Exception:
             log.exception("unexpected error in %s %s", self.command, urlsplit(self.path).path)
             self._reply_json(500, {"error": "Something went wrong. Details are in the log."})

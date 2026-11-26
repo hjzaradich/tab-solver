@@ -65,6 +65,7 @@ const els = {
   musicForm: byId("music-form"),
   musescoreButton: byId("musescore-button"),
   clefSelect: byId("clef-select"),
+  clefHint: byId("clef-hint"),
   keySelect: byId("key-select"),
   undoButton: byId("undo-button"),
   redoButton: byId("redo-button"),
@@ -173,7 +174,17 @@ function runCommand(task) {
       if (result) applyView(result);
     } catch (error) {
       showToast(error.message || String(error), "error");
-      if (view) render(view); // put back any control the player changed
+      if (error.stale) {
+        // The music changed since this view was drawn (a scan result arrived, say): draw
+        // what is there now, so the next command names the right notes.
+        try {
+          applyView(await getState());
+        } catch {
+          if (view) render(view);
+        }
+      } else if (view) {
+        render(view); // put back any control the player changed
+      }
     } finally {
       setInFlight(-1);
     }
@@ -257,10 +268,22 @@ function bridgeView(result) {
 
 /** Make `next` the current view: render it, show its notices, follow a running scan. */
 function applyView(next) {
+  const before = view && view.document ? view.document.id : null;
+  const after = next.document ? next.document.id : null;
+  if (before !== after) {
+    // Another piece: its note ids mean other notes. Keyboard corrections still waiting
+    // were made for the old one (they check documentId when they run).
+    closePopover(false);
+  }
   view = next;
   // A scan that (re)starts may fail the same way as one the player dismissed: show it again.
   if (next.scan && next.scan.state === "running") dismissedScanError = "";
   render(view);
+  if (next.focus_only && typeof next.focus_note === "number") {
+    // After a delete: keyboard focus to the neighbour the server chose, popover closed.
+    const neighbour = findNote(els.tab, next.focus_note);
+    if (neighbour) neighbour.focus({ preventScroll: true });
+  }
   for (const notice of next.notices || []) showToast(notice, "info");
   if (next.scan && next.scan.state === "running") startScanPolling();
   if (next.external && next.external.state !== "idle") startExternalPolling(EXTERNAL_POLL_MS);
@@ -357,6 +380,8 @@ function renderMusic(v) {
     fillChoices(els.clefSelect, notation.clef_choices.map((c) => [c.id, c.label]), notation.clef_choice);
     fillChoices(els.keySelect, notation.key_choices.map((c) => [String(c.fifths), c.label]), String(notation.key));
   }
+  els.clefHint.textContent = notation && notation.clef_hint ? notation.clef_hint : "";
+  els.clefHint.hidden = !els.clefHint.textContent;
   const count = v.edits ? v.edits.count : 0;
   els.editCount.textContent = count > 0 ? plural(count, "correction", "corrections") : "";
   syncDisabled();
@@ -579,7 +604,7 @@ function alternativeRow(note, alt) {
   row.setAttribute("aria-disabled", isBusy() ? "true" : "false");
   row.addEventListener("click", () => {
     if (isBusy()) return; // visibly disabled meanwhile
-    runCommand(() => post("/api/pin", { note_id: note.id, string: alt.string, fret: alt.fret }));
+    runCommand(() => post("/api/pin", withRevision({ note_id: note.id, string: alt.string, fret: alt.fret })));
   });
   return row;
 }
@@ -614,30 +639,68 @@ function placePopover() {
  */
 function correct(body) {
   if (!view || !view.document || isBusy()) return;
-  runCommand(async () => followFocus(await post("/api/edit", body)));
+  runCommand(async () => followFocus(await post("/api/edit", withRevision(body))));
+}
+
+/** `body` with the revision of the music this view shows, so a stale command is refused. */
+function withRevision(body = {}) {
+  return view && view.document ? { ...body, revision: view.document.revision } : body;
+}
+
+/** The id of the open document (another piece means other notes), or null. */
+function documentId() {
+  return view && view.document ? view.document.id : null;
+}
+
+let keyWaiting = false; // a keyboard command is queued and has not started yet
+
+/**
+ * Queue a command typed on the keyboard. At most one waits behind a running command
+ * (extras are dropped, so a held key cannot pile up edits); it is dropped when another
+ * document opened meanwhile, and `task` runs with the view as it is by then.
+ */
+function queueKey(task) {
+  if (keyWaiting) return;
+  keyWaiting = true;
+  const forDocument = documentId();
+  runCommand(async () => {
+    keyWaiting = false;
+    if (documentId() !== forDocument) return null;
+    return task();
+  });
 }
 
 /**
  * A correction of the note whose popover is open. From a button it is refused while a
  * command runs (the button looks disabled); from the keyboard (`queued`) it waits its
- * turn, so quick key presses are not lost, and names the note the popover shows by then.
+ * turn (see queueKey) and names the note the popover shows by then.
  */
 function correctNote(body, queued = false) {
-  if (!popover || !view || (isBusy() && !queued)) return;
-  runCommand(async () => {
+  if (!popover || !view) return;
+  const send = async () => {
     if (!popover) return null; // closed while waiting
-    return followFocus(await post("/api/edit", { ...body, note_id: popover.noteId }));
-  });
+    return followFocus(await post("/api/edit", withRevision({ ...body, note_id: popover.noteId })));
+  };
+  if (queued) queueKey(send);
+  else if (!isBusy()) runCommand(send);
 }
 
-/** Undo (or redo, `which` = "redo"); queued like keyboard corrections, checked when it runs. */
+/**
+ * Undo (or redo, `which` = "redo"). A click on the disabled button does nothing; from the
+ * keyboard (`queued`) it waits its turn and is checked when it runs.
+ */
 function stepHistory(which, queued = false) {
-  if (!view || (isBusy() && !queued)) return;
-  runCommand(async () => {
-    const possible = which === "undo" ? view.edits.can_undo : view.edits.can_redo;
-    if (!possible) return null;
-    return followFocus(await (which === "undo" ? post("/api/undo") : post("/api/redo")));
-  });
+  const possible = () => Boolean(view && (which === "undo" ? view.edits.can_undo : view.edits.can_redo));
+  const send = async () => {
+    if (!possible()) return null;
+    return followFocus(await (which === "undo" ? post("/api/undo", withRevision()) : post("/api/redo", withRevision())));
+  };
+  if (queued) {
+    queueKey(send);
+    return;
+  }
+  if (isBusy() || !possible()) return;
+  runCommand(send);
 }
 
 const undo = (queued) => stepHistory("undo", queued === true);
@@ -650,7 +713,7 @@ const redo = (queued) => stepHistory("redo", queued === true);
  */
 function followFocus(next) {
   if (!popover) return next;
-  if (typeof next.focus_note === "number") {
+  if (typeof next.focus_note === "number" && !next.focus_only) {
     setSelected(popover.noteId, false);
     popover.noteId = next.focus_note;
     return next;
@@ -674,10 +737,12 @@ function onPopoverKey(event) {
   if (event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
     event.preventDefault();
+    if (event.repeat) return; // a held key moves the note once, not once per repeat
     const step = event.key === "ArrowUp" ? 1 : -1;
     correctNote({ op: "move", steps: event.shiftKey ? step * 7 : step }, true);
   } else if (event.key === "Delete") {
     event.preventDefault();
+    if (event.repeat) return;
     correctNote({ op: "delete" }, true);
   }
 }
@@ -688,10 +753,10 @@ function onHistoryKey(event) {
   const key = event.key.toLowerCase();
   if (key === "z" && !event.shiftKey) {
     event.preventDefault();
-    undo(true);
+    if (!event.repeat) undo(true);
   } else if (key === "y" || (key === "z" && event.shiftKey)) {
     event.preventDefault();
-    redo(true);
+    if (!event.repeat) redo(true);
   }
 }
 
@@ -964,7 +1029,7 @@ function editInMuseScore() {
 function loadExternalChanges() {
   if (!view || isBusy()) return;
   closePopover(false); // note ids may all change
-  runCommand(() => post("/api/external/load"));
+  runCommand(() => post("/api/external/load", withRevision()));
 }
 
 function endExternalEdit() {
@@ -1242,7 +1307,7 @@ function wireInstrumentForm() {
     });
   }
   els.clearPins.addEventListener("click", () => {
-    if (!isBusy()) runCommand(() => post("/api/clear-pins"));
+    if (!isBusy()) runCommand(() => post("/api/clear-pins", withRevision()));
   });
 }
 
@@ -1336,7 +1401,7 @@ function wire() {
 
   els.popoverClose.addEventListener("click", () => closePopover(true));
   els.popoverUnpin.addEventListener("click", () => {
-    if (popover && !isBusy()) runCommand(() => post("/api/unpin", { note_id: popover.noteId }));
+    if (popover && !isBusy()) runCommand(() => post("/api/unpin", withRevision({ note_id: popover.noteId })));
   });
 
   els.scannerButton.addEventListener("click", openScannerDialog);

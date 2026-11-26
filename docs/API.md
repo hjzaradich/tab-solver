@@ -39,6 +39,7 @@ replies also carry a Content-Security-Policy that allows only the page's own fil
 | --- | --- | --- |
 | 400 | A `SessionError` (the command was refused; the text is for the player). Logged as one `INFO` line `request failed: <text>`; a wrapped error was already logged by the session with its traceback | e.g. `Open a piece first.` |
 | 400 | Malformed body, missing JSON key | `Bad request.` |
+| 409 | A command made for another version of the music (`revision`, see below) | `The piece changed. Try again.` |
 | 403 | Token or Host wrong | `Forbidden` |
 | 404 | Unknown path, or no scanned page to show | `Not found.` |
 | 405 | Known path, wrong method | `Method not allowed.` |
@@ -165,12 +166,12 @@ The commands that name notes or act on the music as drawn (`POST /api/pin`, `/ap
 `/api/clear-pins`, `/api/edit`, `/api/undo`, `/api/redo`, `/api/external/load`) may carry
 `"revision": <document.revision the page last drew>` in their JSON body. When the music has
 changed since (a scan result, a MuseScore load or a correction arrived), the command is
-refused and nothing changes:
+refused with status **409** (`StaleError`, a `SessionError`) and nothing changes:
 
 ```
 POST /api/edit
 {"op": "delete", "note_id": 4, "revision": 6}
-400 {"error": "The piece changed. Try again."}
+409 {"error": "The piece changed. Try again."}
 ```
 
 The page then fetches `GET /api/state` and redraws. Without `revision` (an empty body, or
@@ -276,7 +277,7 @@ one, and `focus_note` / `focus_only` say which note to keep selected. When
 | Adding a note the chord already has (same line and octave) | `That chord already has this note.` |
 | Moving outside octaves 0 to 9 | `That note cannot go any lower.` / `That note cannot go any higher.` |
 | A body that is not a JSON object | `Bad request.` |
-| `revision` is not the current one | `The piece changed. Try again.` |
+| `revision` is not the current one (status 409) | `The piece changed. Try again.` |
 
 ```
 POST /api/edit

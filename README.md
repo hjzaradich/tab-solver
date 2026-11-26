@@ -95,8 +95,8 @@ notes:
 | Control | What it does |
 | --- | --- |
 | **Key signature** | One key signature for the whole piece. A note the scanner read as plain F becomes F♯ in a key of one sharp; a note printed with a natural stays natural. If every F, C and G sounds a semitone off after a scan, this is the fix |
-| **Clef** | Treble, treble sounding an octave lower (guitar) or bass, for the whole piece. Every note keeps its place on the staff, so its pitch changes. With Octave on Auto, guitar music sounds the same under "treble" and "treble, an octave lower": Auto already reads treble guitar music an octave down |
-| **Undo** / **Redo** | Step back and forward through your fixes (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z). "3 corrections" counts what can be undone |
+| **Clef** | Treble, treble sounding an octave lower (guitar) or bass, for the whole piece. Every note keeps its place on the staff, so its pitch changes. With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; the choice only changes how the music is drawn. (The page says so under the Clef select.) |
+| **Undo** / **Redo** | Step back and forward through your fixes (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z). Undo also restores the pins as they were before that correction. "3 corrections" counts what can be undone |
 
 Click a note (its fret number or its notehead). Under its alternatives, **Fix this note**:
 

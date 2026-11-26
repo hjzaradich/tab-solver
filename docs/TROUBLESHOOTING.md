@@ -158,7 +158,9 @@ are wrong, fix those with **Fix this note** instead. Ctrl+Z undoes.
 The message says why: "That chord already has this note." (add a note to another line),
 "A note cannot be added to a grace note.", "That note cannot go any lower/higher.",
 "This piece cannot be corrected here." (the sheet music of the piece could not be read; see
-"The sheet music does not appear" below).
+"The sheet music does not appear" below). "The piece changed. Try again." means the music
+changed after the page last drew it (a scan finished, or changes were loaded from
+MuseScore): the page redraws the new music; click the note again.
 
 ### The sheet music has no clef or key signature, or the wrong one
 

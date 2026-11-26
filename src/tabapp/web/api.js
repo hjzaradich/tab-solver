@@ -28,7 +28,11 @@ async function request(method, path, body, contentType) {
   }
   if (!response.ok) {
     const message = data && typeof data.error === "string" ? data.error : NOT_ANSWERING;
-    throw new Error(message);
+    const error = new Error(message);
+    // 409: the command was made for another version of the music ("The piece changed.");
+    // the caller fetches the state again (error.stale).
+    error.stale = response.status === 409;
+    throw error;
   }
   return data;
 }

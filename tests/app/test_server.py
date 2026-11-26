@@ -229,7 +229,8 @@ def test_bad_edit_bodies_are_400(srv, body, error):
 def test_commands_for_a_stale_revision_are_refused(srv, path, body):
     revision = open_sample(srv)["document"]["revision"]
     r = raw(srv, "POST", path, {**body, "revision": revision + 1})
-    assert (r.status, r.json) == (400, {"error": "The piece changed. Try again."})
+    # 409, so the page knows to fetch the state again (the session's StaleError).
+    assert (r.status, r.json) == (409, {"error": "The piece changed. Try again."})
     assert call(srv, "GET", "/api/state")["document"]["revision"] == revision
 
 
