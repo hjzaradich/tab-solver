@@ -11,8 +11,9 @@ It runs on Windows, on your own computer only. Nothing is sent over the internet
 
 ## Starting it
 
-**The built app.** Copy the whole `TabSolver` folder (from `dist\TabSolver\` after a build)
-anywhere you like and double-click `TabSolver.exe`. There is no installer. Keep the
+**The built app.** Copy the whole `TabSolver` folder (from `dist\TabSolver\` after a build;
+how to build it is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) anywhere you like and
+double-click `TabSolver.exe`. There is no installer. Keep the
 folder together: the exe needs the files next to it.
 
 The window needs Microsoft Edge WebView2, which Windows 11 already has. If the window cannot
@@ -91,7 +92,7 @@ The **Instrument** panel (left):
 | Frets | Highest fret on your neck |
 | Capo | Capo fret (0 = none). Tab numbers are then counted from the capo |
 | Reach, no barre / Reach, with barre | How far your hand stretches (below) |
-| Octave | Auto, or move the written notes up or down. Guitar and bass music is written an octave above where it sounds; Auto handles that. Use this if everything comes out too high or out of range |
+| Octave | Auto, or move the written notes up or down (up to 3 octaves). Guitar and bass music is written an octave above where it sounds; Auto handles that, for Custom tuning too. Use this if everything comes out too high or out of range |
 | Part | Which part of the file to show (only when there are several) |
 
 Every change is applied at once and remembered for next time.
@@ -107,9 +108,10 @@ Every change is applied at once and remembered for next time.
 Higher numbers allow wider stretches. Frets get narrower up the neck, so the same hand
 reaches further in frets there; Tab Solver accounts for that.
 
-**Custom tuning note:** with Custom tuning and Octave on Auto, a file without octave
-information is read *as written*, which for guitar music is an octave too high (notes land
-around the 12th fret). Set **Octave** to "Down 1 octave" in that case.
+**Custom tuning and Octave:** a custom tuning is read like a guitar: Auto assumes the music
+is written an octave above where it sounds, as guitar and bass music is. If your instrument's
+music is written at the pitch it sounds (for example a ukulele or mandolin part), set
+**Octave** to "As written".
 
 ## Scanning
 
@@ -120,7 +122,8 @@ its own licence, so it is not included).
    (the **Scanner…** dialog, at the bottom of the Instrument panel, has a "Get Audiveris"
    link to that page) and install it with the default settings.
 2. Open a PDF or image in Tab Solver. A banner shows progress ("Finding the staves…",
-   "Reading the notes…"). A one-page scan takes roughly 15 seconds to a minute.
+   "Reading the notes…"). A scan takes about 15 seconds for a single-staff page; full
+pages take longer (not measured).
 3. When it finishes, the tab appears. **Show scan** puts the original page next to it.
 
 Tab Solver finds Audiveris in the usual install folders. If you installed it elsewhere,
@@ -217,11 +220,11 @@ tab-solver INPUT [-o OUTPUT] [--instrument NAME] [--tuning "E2 A2 D3 G3 B3 E4"]
 | --- | --- |
 | `-o` | Output file (default: input name with `.tab.musicxml`) |
 | `--instrument` | Preset (default `guitar`): `guitar`, `guitar-drop-d`, `guitar-7`, `bass-4`, `bass-5` |
-| `--tuning` | Custom tuning, lowest string first; cannot be combined with `--instrument` |
+| `--tuning` | Custom tuning, lowest string first (lower-case names like `e2` are fine); read like a guitar, an octave above where it sounds (add `--octave-shift 0` for music written at pitch); cannot be combined with `--instrument` |
 | `--frets`, `--capo`, `--open-reach`, `--barre-reach` | Override the instrument |
 | `--octave-shift` | Octaves added to written notes (otherwise: the file's transposition, then a clef octave mark, then the instrument's default) |
 | `--part` | Part number, counting from 0 |
-| `--pin` | `ID:STRING:FRET` forces a note; ID is the note's position among the part's notes (rests excluded), from 0. Repeatable |
+| `--pin` | `ID:STRING:FRET` forces a note; ID is the note's position among the part's notes (rests excluded), from 0; tied notes keep the first note's id. Repeatable |
 
 Presets:
 
@@ -237,16 +240,28 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 875 passed, 1 opt-in test deselected (about 80 s) |
-| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly) |
+| Automated tests (`python -m pytest`) | 953 passed, 1 opt-in test deselected (about 53 s; 2026-11-25, after the final fix wave) |
+| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 20 s) |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |
-| Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23 MB) |
+| Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23.1 MB; rebuilt after the final fix wave) |
 | The page, walked through by hand in a browser | Done (sample, pins, capo, bass, export, narrow window, dark mode) |
 
 **Not yet tried by hand:** clicking the native Open, Save and "Choose location…" dialogs in
 the real window (only simulated in tests), and scanning real printed pages beyond the one
 synthetic page. Expect rough edges there, and see
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) if something goes wrong.
+
+## Known limitations
+
+- The weights that decide what is "easy to play" are untuned first guesses; the choices are
+  sensible but not tested against many players.
+- TIFF scans (`.tif`, `.tiff`) are read, but the window cannot show the original page next
+  to the tab.
+- `TabSolver.exe` is not code-signed, so Windows SmartScreen may warn on the first start
+  ("More info" → "Run anyway").
+- Only barres with the index finger are considered.
+- Mistakes the scanner makes are fixed in a notation program (export MusicXML, correct it,
+  open it again), not in Tab Solver.
 
 ## More documentation
 

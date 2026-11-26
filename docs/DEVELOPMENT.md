@@ -46,7 +46,7 @@ Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audive
 python -m pytest
 ```
 
-About 875 tests, about 80 s. No network, no Audiveris, no pywebview, no display needed.
+About 950 tests, about 53 s (it was 87 s before the server's poll interval was shortened). No network, no Audiveris, no pywebview, no display needed.
 Run it before and after every change. Useful variants:
 
 ```
@@ -176,8 +176,14 @@ Every recipe below was checked against the code. After each: `python -m pytest`.
 Example: a new whole-number field `max_fret_span`.
 
 1. `src/tabapp/instrument_config.py`: add the field to `InstrumentConfig` with a default;
-   validate it in `from_dict` (the loop over `dataclasses.fields`; non-int fields need their
-   own branch); pass it on in `build()` (both branches).
+   give non-int fields a type branch in `from_dict` (the loop over `dataclasses.fields`);
+   check its range in `InstrumentConfig.check()` with a sentence for the player in the
+   same style as the others, e.g. `_whole_number("Max fret span", self.max_fret_span, 1, 12)`
+   gives "Max fret span must be a whole number from 1 to 12." (put the limits in a
+   module constant such as `REACH_RANGE`, so the page test can import them); pass it on in
+   `build()` in both branches: `dataclasses.replace(PRESETS[...], ...)` for a preset and
+   `custom(...)` for a custom tuning (which also sets `written_octave_shift=-1`, the
+   guitar-family assumption).
 2. If the solver needs it: add it to `Instrument` in `src/tabsolver/instrument.py` (with a
    check in `__post_init__`) and use it where it matters (`shapes.py`, `cost.py`).
 3. The view gets it for free (`**self._cfg.to_dict()` in `Session.view`), as do
@@ -303,7 +309,9 @@ The engine is a command line that turns a page into MusicXML files in a folder.
 1. Pick the weight ([SOLVER.md](SOLVER.md#8-tuning-weights) lists what each does).
 2. Compare old and new on real pieces before changing the default: run the comparison
    script in [SOLVER.md](SOLVER.md#8-tuning-weights) with `Weights(<name>=<value>)`. It
-   prints every note whose string/fret changed and both total costs.
+   prints every note whose string/fret changed and both total costs. On the sample with
+   `Weights(shift_count=1.5)` it prints no changed notes at all, only the two (equal) total
+   costs, so try a longer piece to see an effect.
 3. Try at least the sample, a chordal piece and a fast single-line piece. When happy,
    change the default in `Weights`, run `python -m pytest`, fix the expectations that moved
    on purpose, and record the change in [DECISIONS.md](DECISIONS.md).
@@ -314,7 +322,7 @@ The engine is a command line that turns a page into MusicXML files in a folder.
 | --- | --- |
 | Opening, pins, exports, scans ("Cannot open …", "Open a piece first.") | `SessionError(...)` / `_wrapped(...)` in `src/tabapp/session.py`; `_reason` for file errors; `_NO_SCANNER` |
 | Why a file is unreadable ("not valid XML", …) | `ValueError` texts in `src/tabsolver/musicxml.py` and `src/tabapp/project.py` |
-| Invalid instrument numbers ("capo must be between 0 and frets - 1") | `Instrument.__post_init__` in `src/tabsolver/instrument.py`; `InstrumentConfig.from_dict` |
+| Invalid instrument settings ("Capo must be a whole number from 0 to 18.", `"H4" is not a note name. …`) | `InstrumentConfig.check` in `src/tabapp/instrument_config.py`. The solver's own terse texts (`Instrument.__post_init__`, `parse_pitch`) are only seen on the command line |
 | Flag sentences ("F would have to be let go to play B") | `_MESSAGES`, `_flag` calls and `_close_call` in `src/tabsolver/solver.py` (shared with the command line) |
 | Flag titles, range hint | `FLAG_TITLES`, `RANGE_HINT` in `src/tabapp/viewmodel.py` |
 | Scan progress and failures | `_STEP_TEXT`, `ScanError` texts in `src/tabapp/scan.py` |
@@ -359,9 +367,11 @@ end with a full stop.
                print("    string", a.string, "fret", a.fret, "+%.2f" % a.extra_cost)
    for f in sol.flags:
        print(f)
-   # Every shape of one moment with its own cost:
-   m = next(m for m in moments(score) if score.by_id(m.starting[0]).measure == "4")
-   for s in shapes_for([score.by_id(i) for i in m.sounding], inst):
+   # Every shape of one moment with its own cost (here bar 4, beat 3, the flagged one):
+   m = next(m for m in moments(score)
+            if score.by_id(m.starting[0]).measure == "4" and score.by_id(m.starting[0]).beat == 3)
+   print("with the held notes:", shapes_for([score.by_id(i) for i in m.sounding], inst))
+   for s in shapes_for([score.by_id(i) for i in m.starting], inst):
        print(round(shape_cost(s, inst, Weights()), 2), s)
    ```
 
@@ -375,6 +385,11 @@ end with a full stop.
        string 2 fret 12 +0.50
        string 3 fret 16 +0.90
    ```
+
+   and for bar 4, beat 3, `with the held notes: []` (the low F still ringing and the B
+   cannot be held together, hence the "F would have to be let go to play B" flag),
+   followed by the B's own shapes, cheapest last here:
+   `0.4 Shape(placements=(Placement(note_id=14, string=1, fret=7, finger=4),), position=4, barre=False)`.
 
 3. Wrong octave (everything high or flagged out of range)? Compare with `--octave-shift`;
    the reader's rule is in `_shift` in `src/tabsolver/musicxml.py`.

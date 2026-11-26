@@ -55,7 +55,7 @@ Tab Solver is two Python packages and one web page:
 | --- | --- |
 | `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
 | `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution into the `score` part of the view (labels, moments, flags, titles, stats, hints). Pure function. |
-| `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation (`from_dict`), `build()` to a solver `Instrument`; `PRESET_LABELS`, `preset_list()`. |
+| `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation with player sentences (`check()`, called by `from_dict` and `build`; limits `FRETS_RANGE`, `REACH_RANGE`, `OCTAVE_RANGE`, `MAX_STRINGS`), `build()` to a solver `Instrument` (a custom tuning reads like a guitar); `PRESET_LABELS`, `preset_list()`. |
 | `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
 | `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `run_scan` (with time limit), `kill_tree`, `progress_message`. Knows nothing about the session. |
 | `src/tabapp/server.py` | Local HTTP server: static page, JSON API (`ROUTES`), token and Host checks, `SessionError` → 400. |
@@ -132,10 +132,10 @@ Unpin is the same path through `POST /api/unpin` → `Session.unpin`.
 | Step | Thread | Where |
 | --- | --- | --- |
 | Open a `.pdf` (dialog, or upload `POST /api/open` in a browser) | pywebview worker / HTTP thread | `Session.open_path` → `_open_file` sees a suffix in `SCAN_SUFFIXES` → `_start_scan` |
-| Start | same, **lock held** | refuse if a scan is running; `find_audiveris` (else "Scanning needs the free program Audiveris…"); copy to `work_dir/scan-N/input.pdf`; build the command with `audiveris_command`; `scan.state = "running"`; start thread `scan-N` (`_scan_worker`); return the view at once |
+| Start | same, **lock held** | refuse after `close()` ("Tab Solver is closing.") or if a scan is running; `find_audiveris` (else "Scanning needs the free program Audiveris…"); copy to `work_dir/scan-N/input.pdf`; build the command with `audiveris_command`; `scan.state = "running"`; start thread `scan-N` (`_scan_worker`); if building the command or starting the thread fails, restore the idle state, remove `scan-N` and refuse ("The scanner could not be started: …"); return the view at once |
 | Page follows the scan | browser main thread | `applyView` sees `running` → `startScanPolling` → `GET /api/scan` every second → `renderScan` updates the banner |
 | Run Audiveris | `scan-N`, **lock not held** | `run_scan`: `Popen(Audiveris -batch -transcribe -export -output <out> -- <input>)` with no console window; `on_start` → `_scan_started` stores the process (lock briefly) |
-| Progress text | `scan-output` reader thread | every output line → `_scan_output` → `progress_message` ("Reading the notes…") → `scan.message` (lock briefly) |
+| Progress text | `scan-output` reader thread | every output line → the `on_output` closure bound to scan N (a late line from an older scan is ignored) → `_scan_output` → `progress_message` ("Reading the notes…") → `scan.message` (lock briefly) |
 | Finish | `scan-N` | wait (limit 1800 s, then `kill_tree`); collect `*.mxl/*.musicxml/*.xml` below the output folder; none → `ScanError("The scanner did not find any music…" + last output lines)` |
 | Load | `scan-N`, **lock held** | `_load_music(files[0], kind="scan", original=input.pdf)`; a notice if there are several movements; `scan.state = "idle"` (or `"error"` with the message) |
 | Page | browser main thread | the next poll sees "not running" → `getState()` → `render`; "Show scan" appears (`document.has_original`) and loads `GET /api/original` |
@@ -164,7 +164,7 @@ browser the menu sets a hidden link to `GET /api/export?format=…&token=…` an
 
 | Thread | Runs | Notes |
 | --- | --- | --- |
-| Main | `main()`; in window mode `webview.start()` (the GUI loop must own the main thread); in browser mode `wait_for_interrupt()` | Returns when the window closes or on Ctrl+C; then `server.stop()` and `session.close()` |
+| Main | `main()`; in window mode `webview.start()` (the GUI loop must own the main thread); in browser mode `wait_for_quit()`: Ctrl+C with a console, a "Click OK to quit" message box without one (the windowed exe) | Returns when the window closes, on Ctrl+C or on OK; then `server.stop()` and `session.close()` |
 | `tabapp-http` | `ThreadingHTTPServer.serve_forever` | One more daemon thread per request; a stalled client times out after 15 s |
 | pywebview workers | `Bridge` methods | Native dialogs block only that worker |
 | `scan-N` | `Session._scan_worker` | One at a time; daemon |

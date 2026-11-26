@@ -14,9 +14,10 @@ section) when the cause is unclear.
   `the app window could not be opened` with the reason.
 - **Fix:** install the "Evergreen" WebView2 Runtime from Microsoft's WebView2 page, then
   start Tab Solver again. From source: `python -m pip install "pywebview>=6"`.
-- **Note:** when the built exe falls back to the browser it keeps running in the background
-  with no window of its own. Closing the browser tab does not stop it. Stop it in Task
-  Manager (`TabSolver.exe`) when you are done.
+- **Note:** when the built exe falls back to the browser it also shows a small message box,
+  "Tab Solver is running in your web browser. Click OK to quit Tab Solver." Tab Solver keeps
+  running while that box is open; click **OK** when you are done (closing the browser tab
+  alone does not stop it). Started from a terminal instead, it stops with Ctrl+C.
 
 ### The window is blank, or says "Tab Solver is not answering"
 
@@ -112,11 +113,14 @@ program as MusicXML (uncompressed `.musicxml` is safest). The previous piece sta
   the right instrument. The hint above the Problems list appears when more than half the notes
   are out of range.
 
-### The tab is an octave too high (lots of 12th-fret notes) after choosing Custom tuning
+### The tab is an octave off with a Custom tuning
 
-- **Cause:** a custom tuning has no "written an octave higher" rule, so with Octave on Auto a
-  plain guitar file is read as written. The presets read guitar and bass music an octave down.
-- **Fix:** set **Octave** to "Down 1 octave". (Listed in [OPEN-ITEMS.md](OPEN-ITEMS.md).)
+- **Cause:** a custom tuning is read like a guitar: with Octave on Auto the music is assumed
+  to be written an octave above where it sounds. That is wrong for an instrument whose music
+  is written at pitch (a ukulele or mandolin part, say): its notes come out an octave too low.
+  A file whose clef carries no octave information can also be read in the wrong octave.
+- **Fix:** for music written at pitch choose **Octave** → "As written"; otherwise try
+  "Up 1 octave" / "Down 1 octave" until the tab sits where you expect.
 
 ### A pin vanished
 
@@ -147,12 +151,17 @@ Delete `%APPDATA%\TabSolver\settings.json` (Tab Solver must be closed). Defaults
 - Each line: `time LEVEL logger: message`, e.g.
 
   ```
-  2026-11-25 18:40:02,113 INFO tabapp.__main__: Tab Solver 0.1.0 starting (frozen=True, python 3.12.10)
+  2026-11-25 18:40:02,113 INFO tabapp: Tab Solver 0.1.0 starting (frozen=True, python 3.12.10)
   2026-11-25 18:40:05,871 INFO tabapp: opened Sample study.musicxml: 15 notes, 2 flags, solved in 3 ms
   ```
 
-- Every error the player sees is also logged as `ERROR` or `WARNING` with a full traceback
-  below it. Search for `ERROR` and read the traceback from the bottom up: the last line is
+- The start-up line (`Tab Solver … starting`) and any start-up error (for example a file
+  given at start that could not be opened, which also appears as a message in the window)
+  are in this log, whether Tab Solver runs as the exe or from source (`python -m tabapp`).
+- Errors that come from a file or a failure are logged once as `ERROR` with a full traceback
+  below it; the request or window call that reported them adds one `INFO` line
+  (`request failed: …` / `open_dialog failed: …`) without a second traceback. Simple refusals
+  such as "Open a piece first." are only that `INFO` line. Search for `ERROR` and read the traceback from the bottom up: the last line is
   the error, the lines above show where it happened.
 - `scan started:`, `scanner exited with code N`, `scan finished:` and `scan of <name> failed`
   mark a scan's life.
@@ -193,4 +202,4 @@ same flag from source first (`python -m tabapp --window-selftest out.json`).
   running; end it in Task Manager.
 - A test that opens a `Session` or server must close it (`s.close()`, `server.stop()`),
   otherwise threads and temp folders linger and `tmp_path` cannot be deleted on Windows.
-- `python -m pytest --durations=15` lists the slowest tests; the full run takes about 80 s.
+- `python -m pytest --durations=15` lists the slowest tests; the full run takes about 50 s.

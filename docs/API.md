@@ -23,8 +23,8 @@ Checked in `_Handler._check_access` before any route runs.
 | --- | --- |
 | The server listens on `127.0.0.1` only, on a free port (or `--port N`). | — |
 | Every `/api/` request carries the per-run token in the header `X-App-Token`. Only `GET /api/export` and `GET /api/original` may carry it as `?token=` instead (they are fetched by a link, which cannot set a header). | `403 {"error": "Forbidden"}` |
-| The `Host` header is `127.0.0.1:<port>` or `localhost:<port>` (also checked for `/` and `*.html`, which contain the token). | `403 {"error": "Forbidden"}` |
-| POST bodies need an exact `Content-Length`. JSON bodies are at most 1 MB (`MAX_JSON_BYTES`), uploads at most 100 MB (`MAX_UPLOAD_BYTES`). | `400 Bad request.` / `413 That file is too large.` |
+| The `Host` header is `127.0.0.1:<port>` or `localhost:<port>` (also checked for `/` and every static name that ends in `.html` once percent-decoded and lower-cased, e.g. `/index%2Ehtml`, `/INDEX.HTML`, since the page contains the token). | `403 {"error": "Forbidden"}` |
+| POST bodies: a missing `Content-Length` means an empty body (unless a `Transfer-Encoding` header is sent: chunked bodies are not supported). A `Content-Length` that is not a plain number, or a body shorter than it says (the client hung up), is rejected and nothing is acted on. JSON bodies are at most 1 MB (`MAX_JSON_BYTES`), uploads at most 100 MB (`MAX_UPLOAD_BYTES`). | `400 Bad request.` (malformed, short, chunked, JSON over 1 MB) / `413 That file is too large.` (upload over 100 MB) |
 
 The token is a fresh `secrets.token_urlsafe(24)` per run. The server writes it into
 `index.html` in place of `{{TOKEN}}` (`<meta name="app-token">`); `web/api.js` reads it
@@ -37,7 +37,7 @@ replies also carry a Content-Security-Policy that allows only the page's own fil
 
 | Status | When | Text |
 | --- | --- | --- |
-| 400 | A `SessionError` (the command was refused; the text is for the player) | e.g. `Open a piece first.` |
+| 400 | A `SessionError` (the command was refused; the text is for the player). Logged as one `INFO` line `request failed: <text>`; a wrapped error was already logged by the session with its traceback | e.g. `Open a piece first.` |
 | 400 | Malformed body, missing JSON key | `Bad request.` |
 | 403 | Token or Host wrong | `Forbidden` |
 | 404 | Unknown path, or no scanned page to show | `Not found.` |
@@ -86,7 +86,10 @@ X-App-Token: $T
 Opens uploaded file bytes. The body is the raw file (`application/octet-stream`); the
 name travels only as `?name=` and is used as a label and for its suffix, never as a path.
 A scan file (`.pdf`, `.png`, ...) starts a scan and returns at once with
-`scan.state == "running"`.
+`scan.state == "running"`. Scan refusals: `A scan is already running.`; `Scanning needs the
+free program Audiveris, which was not found on this computer. Install it, then try again.
+(Scanner… shows where Tab Solver looks.)`; `The scanner could not be started: <reason>` (the
+state stays `idle`); `Tab Solver is closing.` (after the session was closed).
 
 ```
 POST /api/open?name=Etude%201.musicxml
@@ -120,9 +123,26 @@ longer fit (all pins when the part changes, with a notice), and saves the instru
 - `preset`: a preset id, or `null` for a custom tuning. Choosing a new preset also brings
   its frets and reach numbers unless the same request sets them. Choosing `null` without
   `tuning` starts from the tuning on screen.
-- `tuning`: pitch names, highest-numbered (lowest) string first, e.g. `"D2 A2 D3 G3 B3 E4"`.
-  Only used when `preset` is `null`.
+- `tuning`: pitch names, highest-numbered (lowest) string first, e.g. `"D2 A2 D3 G3 B3 E4"`
+  (lower-case letters such as `"d2"` are accepted); 1 to 12 strings. Only used when
+  `preset` is `null`. A custom tuning is read like a guitar: with `octave_shift` `null` the
+  music is taken as written an octave above where it sounds; `0` reads it as written.
+- `frets` 1–36; `capo` 0 to `frets` − 1; `open_reach` and `barre_reach` 2–12 (whole numbers;
+  `true`/`false` are refused).
 - `octave_shift`: `null` (auto) or a whole number from -3 to 3.
+
+The refusal messages (each a 400; nothing changes):
+
+| Problem | Message |
+| --- | --- |
+| `frets` | `Frets must be a whole number from 1 to 36.` |
+| `capo` | `Capo must be a whole number from 0 to <frets − 1>.` (e.g. `… from 0 to 18.`) |
+| `open_reach` / `barre_reach` | `Reach, open hand must be a whole number from 2 to 12.` / `Reach, with barre must be …` |
+| `octave_shift` | `Octave must be a whole number from -3 to 3.` |
+| a tuning word | `"<word>" is not a note name. Write the tuning low string first, like E2 A2 D3 G3 B3 E4.` |
+| empty tuning | `The tuning needs at least one string.` |
+| more than 12 strings | `A tuning can have at most 12 strings.` |
+| `preset` | `Unknown instrument: <id>` |
 - `part`: 0-based index into `document.parts`.
 
 ```
@@ -132,7 +152,7 @@ POST /api/instrument
 
 POST /api/instrument
 {"capo": 30}
-400 {"error": "capo must be between 0 and frets - 1"}
+400 {"error": "Capo must be a whole number from 0 to 18."}
 
 POST /api/instrument
 {"part": 3}
@@ -203,7 +223,10 @@ GET /api/export?format=pdf&token=$T
 ### GET /api/original
 
 The scanned page the open piece came from (PDF or image), served inline so the page can
-show it next to the tab. 404 when the open piece was not scanned.
+show it next to the tab. 404 when the open piece was not scanned. The page adds
+`&rev=<document.revision>` so a new scan never shows a cached older picture; the server
+ignores that parameter. For `document.original_kind == "unsupported"` (TIFF) the page does
+not request it and shows `This image type cannot be previewed here.` instead.
 
 ```
 GET /api/original?token=$T
@@ -410,7 +433,8 @@ object, or `null` in a plain browser. The bridge appears a moment after the page
 (the window fires `pywebviewready`), so the page asks for it at each use.
 
 No bridge method ever throws into JavaScript (`_contained`): a `SessionError` becomes
-`{"error": "<its text>"}`; anything else is logged and becomes
+`{"error": "<its text>"}` (logged as one `INFO` line `<method> failed: <text>`, no second
+traceback); anything else is logged and becomes
 `{"error": "Something went wrong. Details are in the log."}`.
 
 | Method | Does | Returns |

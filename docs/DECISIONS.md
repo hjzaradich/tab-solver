@@ -13,14 +13,14 @@ the code, the code and the `docs/` folder are right.
 
 ## The owner's choices (2026-11-25)
 
-| # | Choice | Reason | Cost to reverse |
-| --- | --- | --- | --- |
-| O1 | The app is a web page in a native window (pywebview); the same page runs in a browser. | One UI technology, easy to test from Python, no GUI toolkit to learn. | High: the page and bridge would be rewritten for another toolkit; `Session` and the solver stay. |
-| O2 | It opens MusicXML **and** scanned PDFs/images (through optical music recognition). | Players mostly have paper or PDF scores. | Low to drop scanning (remove `scan.py` use); high to replace Audiveris with own recognition. |
-| O3 | It ships as a packaged Windows `.exe` (PyInstaller); running from source stays supported. | The owner should not need Python installed. | Medium: another packager means a new spec and self-test wiring. |
-| O4 | There was no earlier written spec. The solver plan is the authority on solver behaviour; the app design was written with the app plan from these answers. | — | — |
-| O5 | Audiveris 5.11.0 was installed on the build machine on 2026-11-25 with the owner's approval in chat, from the official GitHub release MSI, sha256 checked, at `C:\Program Files\Audiveris\Audiveris.exe`. | Needed to verify scanning for real. | None (it is not bundled). |
-| O6 | pywebview 6.x and PyInstaller 6.22.2 were installed (the owner chose both). | Needed for the window and the build. | — |
+| # | Date | Choice | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| O1 | 2026-11-25 | The app is a web page in a native window (pywebview); the same page runs in a browser. | One UI technology, easy to test from Python, no GUI toolkit to learn. | High: the page and bridge would be rewritten for another toolkit; `Session` and the solver stay. |
+| O2 | 2026-11-25 | It opens MusicXML **and** scanned PDFs/images (through optical music recognition). | Players mostly have paper or PDF scores. | Low to drop scanning (remove `scan.py` use); high to replace Audiveris with own recognition. |
+| O3 | 2026-11-25 | It ships as a packaged Windows `.exe` (PyInstaller); running from source stays supported. | The owner should not need Python installed. | Medium: another packager means a new spec and self-test wiring. |
+| O4 | 2026-11-25 | There was no earlier written spec. The solver plan is the authority on solver behaviour; the app design was written with the app plan from these answers. | — | — |
+| O5 | 2026-11-25 | Audiveris 5.11.0 was installed on the build machine on 2026-11-25 with the owner's approval in chat, from the official GitHub release MSI, sha256 checked, at `C:\Program Files\Audiveris\Audiveris.exe`. | Needed to verify scanning for real. | None (it is not bundled). |
+| O6 | 2026-11-25 | pywebview 6.x and PyInstaller 6.22.2 were installed (the owner chose both). | Needed for the window and the build. | — |
 
 ## Facts verified by running Audiveris 5.11.0
 
@@ -39,49 +39,66 @@ the code, the code and the `docs/` folder are right.
 
 ## Design decisions
 
-| # | Decision | Reason | Cost to reverse |
-| --- | --- | --- | --- |
-| D1 | Two packages: `tabsolver` (no dependencies, no knowledge of the app) and `tabapp`. Nothing in `tabsolver` imports `tabapp`. | The solver stays testable, reusable from the command line, and safe to change. | Low. |
-| D2 | All decisions about what is shown are made in Python; JavaScript draws the view and sends commands. | Bugs in what is shown are found and tested with pytest; there is no JS test runner. | Medium. A few formatting bits did creep into JS (see [OPEN-ITEMS.md](OPEN-ITEMS.md)). |
-| D3 | One `Session` object is the app, behind one re-entrant lock; every command is all-or-nothing and returns the whole view. | Simple reasoning about threads; a failed command never leaves half a state; the page has one redraw path. | High. |
-| D4 | Local HTTP server from the standard library on `127.0.0.1`, random port, per-run token on every `/api/` request, Host header checked. | No dependency; other web pages on the machine cannot drive the app (the token) or reach it through DNS rebinding (the Host check). | Medium. |
-| D5 | File paths never travel over HTTP. Browser: uploads and downloads. Window: native dialogs through the bridge, which hands paths straight to `Session`. | A local web page must not be able to read or write arbitrary files. | Low to keep; risky to relax. |
-| D6 | Scanning is delegated to Audiveris, a separate program the player installs; never bundled. | Size, Java runtime and its AGPL licence. | High to bundle (size, licence review). |
-| D7 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. | An editor is a project of its own. | High (a note editor). |
-| D8 | Pins are the only editing: a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
-| D9 | `.tabproj` is one JSON file with the MusicXML embedded, the instrument, the part and the pins; versioned (`version: 1`). | Work can be resumed without the original file. | Low: bump the version and keep reading v1. |
-| D10 | Tab only, drawn as SVG; no standard notation. | Scope. | High. |
-| D11 | One-folder PyInstaller build, windowed, no UPX, built outside OneDrive. | Starts faster and trips fewer antivirus false alarms than one-file; OneDrive locks build files. | Low. |
-| D12 | The solver passes group shapes by `(held key, hand position)`; the result is identical to the plain all-pairs search. The plan's "keep the cheapest, earliest on a tie" grouping was found **not** to be exact (near-ties after adding the move cost), so each group keeps its records (forward) or Pareto front (backward). Checked against an oracle on random scores. | Dense 48-bar piece went from 0.4–0.9 s to 0.31 s; a harder 96-bar piece from 5.8–10 s to 2.0 s. | Low: the plain loop is in `tests/test_solver_oracle.py`. |
-| D13 | Infinite and NaN costs from extreme weights are tolerated: the passes skip them exactly as the plain loop would never pick them. Old outcomes kept: `barre=inf` gives a NaN `total_cost`; `shift_count=inf` with no shift-free path flags `too_wide`. | Never crash on a weight experiment. | Low. |
-| D14 | Player-facing errors are `SessionError` (and `ScanError`) with plain sentences; each one is logged with its traceback. The MusicXML reader turns every way a file can be unreadable into a short `ValueError`; the session prefixes "Cannot open <name>: ". | The player gets a reason, the maintainer a traceback. | — |
-| D15 | A failed save of `settings.json` is logged and the change is kept for this run. A damaged settings file is set aside as `settings.json.bad`. | Settings are a convenience; never block the player. | — |
-| D16 | Scan files are copied into the session's work folder as `input<suffix>` (lower-cased known suffix only); uploads as `upload<suffix>`. | Audiveris decides the format by extension; the player's file name never reaches the disk. | — |
-| D17 | Opening another file during a scan is allowed; the scan result replaces whatever is open when it finishes. A second scan is refused. | The window stays useful during a slow scan. | Low. |
-| D18 | The HTTP server refuses address reuse (`allow_reuse_address = False`), times out stalled clients after 15 s, requires an exact `Content-Length`, caps JSON at 1 MB and uploads at 100 MB, accepts the token in the query only on the two download routes, and serves only plain file names directly inside `web/` (no `:`, `/`, `\`, leading `.`). | Review findings on the local server boundary. | — |
-| D19 | `packaging/launcher.py` imports the app inside its `try` and logs any start-up crash, falling back to `TabSolver-crash.txt` next to the exe. | A windowed exe has no console; a crash must leave a trace. | — |
-| D20 | Tests: app tests live in `tests/app/`; `pytest` puts `src` and `tests` on the path; `tests/app/conftest.py` redirects the data folder and temp folder into `tmp_path` and forbids real windows. | Tests run with no install and never touch the real data folder. | — |
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| D1 | 2026-11-25 | Two packages: `tabsolver` (no dependencies, no knowledge of the app) and `tabapp`. Nothing in `tabsolver` imports `tabapp`. | The solver stays testable, reusable from the command line, and safe to change. | Low. |
+| D2 | 2026-11-25 | All decisions about what is shown are made in Python; JavaScript draws the view and sends commands. | Bugs in what is shown are found and tested with pytest; there is no JS test runner. | Medium. A few formatting bits did creep into JS (see [OPEN-ITEMS.md](OPEN-ITEMS.md)). |
+| D3 | 2026-11-25 | One `Session` object is the app, behind one re-entrant lock; every command is all-or-nothing and returns the whole view. | Simple reasoning about threads; a failed command never leaves half a state; the page has one redraw path. | High. |
+| D4 | 2026-11-25 | Local HTTP server from the standard library on `127.0.0.1`, random port, per-run token on every `/api/` request, Host header checked. | No dependency; other web pages on the machine cannot drive the app (the token) or reach it through DNS rebinding (the Host check). | Medium. |
+| D5 | 2026-11-25 | File paths never travel over HTTP. Browser: uploads and downloads. Window: native dialogs through the bridge, which hands paths straight to `Session`. | A local web page must not be able to read or write arbitrary files. | Low to keep; risky to relax. |
+| D6 | 2026-11-25 | Scanning is delegated to Audiveris, a separate program the player installs; never bundled. | Size, Java runtime and its AGPL licence. | High to bundle (size, licence review). |
+| D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. | An editor is a project of its own. | High (a note editor). |
+| D8 | 2026-11-25 | Pins are the only editing: a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
+| D9 | 2026-11-25 | `.tabproj` is one JSON file with the MusicXML embedded, the instrument, the part and the pins; versioned (`version: 1`). | Work can be resumed without the original file. | Low: bump the version and keep reading v1. |
+| D10 | 2026-11-25 | Tab only, drawn as SVG; no standard notation. | Scope. | High. |
+| D11 | 2026-11-25 | One-folder PyInstaller build, windowed, no UPX, built outside OneDrive. | Starts faster and trips fewer antivirus false alarms than one-file; OneDrive locks build files. | Low. |
+| D12 | 2026-11-25 | The solver passes group shapes by `(held key, hand position)`; the result is identical to the plain all-pairs search. The plan's "keep the cheapest, earliest on a tie" grouping was found **not** to be exact (near-ties after adding the move cost), so each group keeps its records (forward) or Pareto front (backward). Checked against an oracle on random scores. | Dense 48-bar piece went from 0.4–0.9 s to 0.31 s; a harder 96-bar piece from 5.8–10 s to 2.0 s. | Low: the plain loop is in `tests/test_solver_oracle.py`. |
+| D13 | 2026-11-25 | Infinite and NaN costs from extreme weights are tolerated: the passes skip them exactly as the plain loop would never pick them. Old outcomes kept: `barre=inf` gives a NaN `total_cost`; `shift_count=inf` with no shift-free path flags `too_wide`. | Never crash on a weight experiment. | Low. |
+| D14 | 2026-11-25 | Player-facing errors are `SessionError` (and `ScanError`) with plain sentences; a wrapped one (`_wrapped`) is logged once with its traceback, and the server or bridge adds one `INFO` line without a second traceback (see F-L). The MusicXML reader turns every way a file can be unreadable into a short `ValueError`; the session prefixes "Cannot open <name>: ". | The player gets a reason, the maintainer a traceback. | — |
+| D15 | 2026-11-25 | A failed save of `settings.json` is logged and the change is kept for this run. A damaged settings file is set aside as `settings.json.bad`. | Settings are a convenience; never block the player. | — |
+| D16 | 2026-11-25 | Scan files are copied into the session's work folder as `input<suffix>` (lower-cased known suffix only); uploads as `upload<suffix>`. | Audiveris decides the format by extension; the player's file name never reaches the disk. | — |
+| D17 | 2026-11-25 | Opening another file during a scan is allowed; the scan result replaces whatever is open when it finishes. A second scan is refused. | The window stays useful during a slow scan. | Low. |
+| D18 | 2026-11-25 | The HTTP server refuses address reuse (`allow_reuse_address = False`), times out stalled clients after 15 s, requires an exact `Content-Length`, caps JSON at 1 MB and uploads at 100 MB, accepts the token in the query only on the two download routes, and serves only plain file names directly inside `web/` (no `:`, `/`, `\`, leading `.`). | Review findings on the local server boundary. | — |
+| D19 | 2026-11-25 | `packaging/launcher.py` imports the app inside its `try` and logs any start-up crash, falling back to `TabSolver-crash.txt` next to the exe. | A windowed exe has no console; a crash must leave a trace. | — |
+| D20 | 2026-11-25 | Tests: app tests live in `tests/app/`; `pytest` puts `src` and `tests` on the path; `tests/app/conftest.py` redirects the data folder and temp folder into `tmp_path` and forbids real windows. | Tests run with no install and never touch the real data folder. | — |
 
 ## Rulings made while building
 
 Rewritten from the build ledgers; rulings that were only about running the build (agent
 models, task order, branch handling, review scheduling) are left out.
 
-| Ruling | Decision | Reason | Cost to reverse |
-| --- | --- | --- | --- |
-| R3 | An alternative's `extra_cost` is `max(0.0, round(total - best, 9))`, and the chosen spot is always listed first at exactly 0.0. | Forward+backward and the segment's best are float sums in different orders and differ in the last bits. | None. |
-| R4 | `tab-solver` returns exit code 2 for every user error (including `--tuning` with `--instrument`) instead of raising `SystemExit`; `cli.py` has an `if __name__ == "__main__"` guard so `python -m tabsolver.cli` works; examples use a temp folder, not `/tmp`. | Callable like a function from tests; works on Windows. | None. |
-| R5 | `.gitattributes` forces LF line endings; `.gitignore` ignores the build ledgers (`.superpowers/`), `build/`, `dist/` and `*.tab.musicxml`. | No CRLF churn on Windows. | None. |
-| R7 | The barre-span rule (rule 7) has a test that fails if the rule is removed, in addition to the plan's original test. | The plan's test alone was suspected of not exercising the rule. | One extra test. |
-| R9 | `ascii_tab` pads string labels to the widest label so columns stay aligned (capo/tunings can give `F#`); `render.format_beat` prints whole beats as integers and others with at most 3 decimals ("2.5", "1.333") and is reused by the app. | Readable text tab; one beat format everywhere. | None. |
-| R10 | A `held_note` flag keeps kind "unplayable" in the library, though its new note **is** placed (the held note gives way). The app titles it "Held note released" and counts it separately (`stats.released`); the command line and text export still say "cannot be played". | Keep the library's tested wording; fix the meaning where the player sees it most. | Wording only. |
-| P2-R1 | `tabapp/__main__.py` exposes `parse_args(argv)`, `start_app(args) -> (Session, AppServer)` and `wait_for_interrupt()`; tests patch `wait_for_interrupt`. | The plan's tests named them without defining them. | A rename. |
-| P2-R2 | `tabapp/server.py` exposes the route table as `ROUTES: dict[(method, path), handler name]`. | Readers and `tests/test_docs.py` can list the routes. | None. |
-| P2-R5 | Scan progress text comes from `progress_message()`, which maps Audiveris step lines to friendly text ("Reading the notes…"), instead of showing each raw output line. | Raw log columns are unreadable to a player. | Wording. |
-| P2-R6 | Flags are listed in piece order (a close call can come before an unplayable flag in an earlier moment); the plan's assumption that `flags[0]` is the unplayable one was the defect. | Matches the Problems panel. | None. |
-| P2-R7 | There is **no** `POST /api/scanner` route (the plan had one). The scanner location is set only through `Bridge.choose_scanner` in the window; in a browser the dialog says to use the desktop app or `AUDIVERIS_EXE`. | The design rule "file paths never travel over HTTP", and a route that stores the path of a program the app later **runs** is the riskiest thing the server could expose. | Browser-mode users cannot set the path from the page. |
-| P2-R8 | The scanner file filter is `"Programs (*.exe)"`, not the plan's `"Audiveris (Audiveris.exe;*.exe)"`, which pywebview rejects. Every filter string is checked against pywebview's own parser in a test. | The plan's string made "Choose location…" fail in the real window. | None. |
-| UX | A pinned note's popover offers only its pin; to choose another spot, unpin first. | Follows from the solver: a pin restricts the note to one spot, so its alternatives list has one entry. | Medium: compute alternatives as if unpinned. |
+| Ruling | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| R3 | 2026-11-25 | An alternative's `extra_cost` is `max(0.0, round(total - best, 9))`, and the chosen spot is always listed first at exactly 0.0. | Forward+backward and the segment's best are float sums in different orders and differ in the last bits. | None. |
+| R4 | 2026-11-25 | `tab-solver` returns exit code 2 for every user error (including `--tuning` with `--instrument`) instead of raising `SystemExit`; `cli.py` has an `if __name__ == "__main__"` guard so `python -m tabsolver.cli` works; examples use a temp folder, not `/tmp`. | Callable like a function from tests; works on Windows. | None. |
+| R5 | 2026-11-25 | `.gitattributes` forces LF line endings; `.gitignore` ignores the build ledgers (`.superpowers/`), `build/`, `dist/` and `*.tab.musicxml`. | No CRLF churn on Windows. | None. |
+| R7 | 2026-11-25 | The barre-span rule (rule 7) has a test that fails if the rule is removed, in addition to the plan's original test. | The plan's test alone was suspected of not exercising the rule. | One extra test. |
+| R9 | 2026-11-25 | `ascii_tab` pads string labels to the widest label so columns stay aligned (capo/tunings can give `F#`); `render.format_beat` prints whole beats as integers and others with at most 3 decimals ("2.5", "1.333") and is reused by the app. | Readable text tab; one beat format everywhere. | None. |
+| R10 | 2026-11-25 | A `held_note` flag keeps kind "unplayable" in the library, though its new note **is** placed (the held note gives way). The app titles it "Held note released" and counts it separately (`stats.released`); the command line and text export still say "cannot be played". | Keep the library's tested wording; fix the meaning where the player sees it most. | Wording only. |
+| P2-R1 | 2026-11-25 | `tabapp/__main__.py` exposes `parse_args(argv)`, `start_app(args) -> (Session, AppServer)` and `wait_for_interrupt()`; tests patch `wait_for_interrupt`. | The plan's tests named them without defining them. | A rename. |
+| P2-R2 | 2026-11-25 | `tabapp/server.py` exposes the route table as `ROUTES: dict[(method, path), handler name]`. | Readers and `tests/test_docs.py` can list the routes. | None. |
+| P2-R5 | 2026-11-25 | Scan progress text comes from `progress_message()`, which maps Audiveris step lines to friendly text ("Reading the notes…"), instead of showing each raw output line. | Raw log columns are unreadable to a player. | Wording. |
+| P2-R6 | 2026-11-25 | Flags are listed in piece order (a close call can come before an unplayable flag in an earlier moment); the plan's assumption that `flags[0]` is the unplayable one was the defect. | Matches the Problems panel. | None. |
+| P2-R7 | 2026-11-25 | There is **no** `POST /api/scanner` route (the plan had one). The scanner location is set only through `Bridge.choose_scanner` in the window; in a browser the dialog says to use the desktop app or `AUDIVERIS_EXE`. | The design rule "file paths never travel over HTTP", and a route that stores the path of a program the app later **runs** is the riskiest thing the server could expose. | Browser-mode users cannot set the path from the page. |
+| P2-R8 | 2026-11-25 | The scanner file filter is `"Programs (*.exe)"`, not the plan's `"Audiveris (Audiveris.exe;*.exe)"`, which pywebview rejects. Every filter string is checked against pywebview's own parser in a test. | The plan's string made "Choose location…" fail in the real window. | None. |
+| UX | 2026-11-25 | A pinned note's popover offers only its pin; to choose another spot, unpin first. | Follows from the solver: a pin restricts the note to one spot, so its alternatives list has one entry. | Medium: compute alternatives as if unpinned. |
+
+## Final fix wave (2026-11-25)
+
+One pass of fixes after the final whole-branch review. That review read the source and the
+packaging; the tests and the docs were reviewed separately. Every item and its test are in
+`.superpowers/sdd/2026-11-25-desktop-app/final-fix-report.md` (a build ledger, not committed).
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| F-A | 2026-11-25 | Custom tunings are assumed to be guitar-family instruments, written an octave above where they sound: the app (`InstrumentConfig.build`) and `tab-solver --tuning` call `custom(..., written_octave_shift=-1)`. The library default of `custom()` stays 0. Octave "As written" (`--octave-shift 0`) covers instruments notated at pitch. | With Octave on Auto every custom tuning read guitar music an octave high and the tab was silently wrong. | Low: one argument in two callers. |
+| F-B | 2026-11-25 | Out-of-range notes are dropped individually: at each moment the notes with no position on the instrument are flagged once (`out_of_range`, `note_ids` = just those) and taken out; the rest of the moment is solved as usual. | A chord with one bass note below the range lost its whole tab; the solver plan expected "every out-of-range note is flagged, the rest is tabbed". | Low: one block in `_solve_segments`. |
+| F-E | 2026-11-25 | When the console-less exe falls back to the browser it blocks on a native message box ("Tab Solver is running in your web browser. Click OK to quit Tab Solver.", `ctypes` `MessageBoxW`; tkinter is not in the build) instead of waiting for a Ctrl+C that can never come. With a console, Ctrl+C as before. | The process otherwise ran until killed in Task Manager. | Low. |
+| F-F | 2026-11-25 | Instrument settings are checked in one place, `InstrumentConfig.check()`, with sentences for the player ("Capo must be a whole number from 0 to 18."); frets 1–36, reach 2–12, octave -3–3, at most 12 strings. The solver's terse messages are kept for the command line. | The player saw "capo must be between 0 and frets - 1". The string cap keeps shape enumeration from freezing the app under the session lock. | Low. |
+| F-K | 2026-11-25 | The "no scanner" message reads: "Scanning needs the free program Audiveris, which was not found on this computer. Install it, then try again. (Scanner… shows where Tab Solver looks.)" | The old text named a "Scanner settings" screen that does not exist. | Wording. |
+| F-L | 2026-11-25 | The server and the bridge log a `SessionError` as one `INFO` line without a traceback; unexpected exceptions keep theirs. | Each wrapped error was logged two or three times with the same traceback. | Low. |
+| F-H | 2026-11-25 | `document.revision` counts loaded documents; the page keys its scan preview on it. TIFF pages are `original_kind: "unsupported"` and the panel says so. | Two scans with one file name showed the first picture; WebView2 cannot draw TIFF. | Low. |
+| F-P8 | 2026-11-25 | The scanner file filter stays `Programs (*.exe)` (see P2-R8). | pywebview rejects the plan's filter string. | None. |
 
 ## Known simplifications (accepted for v1)
 
@@ -96,7 +113,8 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
   illegal pins).
 - At a `held_note` flag the new note is placed and the held note gives way.
 - A pinned note's alternatives list holds only its pin.
-- One unplayable note leaves its whole moment's new notes unplaced.
+- A chord that cannot be fingered (same string, too many fingers, too wide) leaves that
+  moment's new notes unplaced; out-of-range notes are left out one by one (F-B).
 - Weights are first guesses, not tuned on real music.
 - `shapes_for` is about 60 % of solve time; the next optimisation is caching its
   pitch-level enumeration.

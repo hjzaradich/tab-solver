@@ -1,7 +1,7 @@
 # Tab Solver — notes for coding agents
 
 Windows desktop app that turns sheet music (MusicXML, or scans via Audiveris) into tab.
-Run `python -m pytest` before and after every change (about 80 s, no network or install).
+Python 3.10 or newer syntax. Run `python -m pytest` before and after every change (about 50 s).
 
 ## Commands
 
@@ -41,8 +41,9 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `webview` is imported only inside functions in `src/tabapp/desktop.py`.
 - Server binds `127.0.0.1`; every `/api/` request needs the token and a local Host header.
   File paths never travel over HTTP (only the bridge handles paths).
-- `SessionError` messages are plain sentences for the player; each is logged with its
-  traceback (`_wrapped`). Commands are all-or-nothing.
+- `SessionError` messages are plain sentences for the player; a wrapped one is logged once
+  with its traceback (`_wrapped`). Commands are all-or-nothing.
+- Commit messages end with `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
 - Tests: no network, Audiveris, pywebview or display; write only under `tmp_path`; close
   sessions, servers and files; unique test file base names; `encoding="utf-8"` always.
 - Every module has a docstring; public functions have docstrings; non-obvious rules get a

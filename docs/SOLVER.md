@@ -110,15 +110,30 @@ of each moment (`_Segment.costs[k][i]` = cheapest path ending in shape `i` of mo
 
 For each moment, with `new` = starting notes and `held` = notes still ringing (not dropped):
 
+0. First, every new note with no position on the instrument (`inst.positions(pitch)` is
+   empty; a pin is always a valid spot, so pins cannot change this) is taken out: one
+   `out_of_range` flag whose `note_ids` are just those notes and whose message names just
+   them ("C is outside the range of guitar"), and the notes are dropped. The steps below
+   continue with the remaining new notes, so a piano chord with one bass note below the
+   guitar's range still gets tab for the rest. If no new note remains, the moment joins no
+   segment, held notes ring on, and the segment carries on from the previous layer.
 1. `shapes_for(held + new)`. If there are shapes and at least one is reachable from the
    previous layer, the moment joins the segment.
 2. Otherwise, if `new` fits on its own: flag `held_note` ("F would have to be let go to
    play B"), drop the held notes from later checks, close the segment and start a new one.
    The new notes **are placed**; the held note is what gives way.
-3. Otherwise the new notes cannot be played at all: flag with `why_unplayable`'s reason,
-   leave **all** of the moment's new notes unplaced (the message names only the
-   out-of-range ones for `out_of_range`), and continue the segment from the previous layer.
-   Held notes ring on undisturbed.
+3. Otherwise the (remaining) new notes cannot be played together: flag with
+   `why_unplayable`'s reason (`same_string`, `too_many_fingers` or `too_wide`; never
+   `out_of_range`, step 0 took those out), leave **all** of those new notes unplaced, and
+   continue the segment from the previous layer. Held notes ring on undisturbed.
+
+`Flag.note_ids` (sorted, never empty) are the flagged notes: for `out_of_range` only the
+notes outside the range (other notes of that moment may be placed); for `close_call` the
+one note; for the other reasons every new note left at the moment. `render.ascii_tab` and
+the app's view mark a moment by `note_ids[0]`, which always starts at that moment.
+
+`Score.by_id(id)` is a dictionary lookup (built once in `Score.__post_init__`, left out of
+equality, hashing and `repr`), because the view and the text tab call it for every note.
 
 Each segment's best path (`best_path`, cheapest end, earliest on a tie) gives the
 placements of the notes that start in it. `total_cost` is the sum over segments.
@@ -177,7 +192,7 @@ of pitches and the pins, not on note ids).
 | An illegal pin seen by `shapes_for`/`why_unplayable` is reported as `same_string`. | `solve` rejects pins on spots that cannot sound the pitch with `ValueError`, so in practice this only shows when two unison notes are pinned to different spots. |
 | At a `held_note` flag the new note is placed and the held note gives way. | The flag's kind is still "unplayable"; the app titles it "Held note released". The command line and text export still say "cannot be played". |
 | A pinned note's alternatives list holds only its pin. | To choose another spot, unpin first. |
-| One unplayable note leaves its whole moment unplaced. | In a chord with one out-of-range note the in-range notes get no tab either. |
+| A chord that cannot be fingered leaves its whole moment unplaced. | Two notes on one string, or a stretch too wide: none of that moment's new notes get tab (an out-of-range note is the exception: only it is left out). |
 | Weights are first guesses, not tuned. | See below. |
 | Extreme weights: `barre=inf` makes `total_cost` NaN; `shift_count=inf` with no shift-free path flags `too_wide`. | Old behaviour kept on purpose; misleading reason. |
 

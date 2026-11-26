@@ -184,3 +184,30 @@ def test_tabapp_option_table_matches_parse_args(real_options):
     listed = set(OPTION.findall(match.group(1)))
     assert listed == real_options["tabapp"]
     assert "`FILE`" in match.group(1), "the optional FILE argument is not listed"
+
+
+_VIEW_ROOTS = ("app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner")
+# First cell of a table row: a backticked key such as `score.moments[].notes[].id`.
+_ROW_KEY = re.compile(r"^\| `([a-z_]+(?:\[\])?(?:\.[a-z_]+(?:\[\])?)*)` \|", re.M)
+
+
+def test_api_doc_view_rows_exist_in_the_real_view(isolated):
+    """Every key API.md's view tables list is in a real view (catches stale rows)."""
+    from tabapp.session import Session
+
+    session = Session()
+    try:
+        session.open_sample()
+        session.pin(0, 2, 5)  # so "pins" has an entry
+        keys = _view_keys(session.view())
+    finally:
+        session.close()
+    documented = {k for k in _ROW_KEY.findall(_read("docs/API.md"))
+                  if k.split(".", 1)[0].removesuffix("[]") in _VIEW_ROOTS}
+    assert len(documented) > 50, "the view tables were not found; has their format changed?"
+    stale = sorted(documented - keys)
+    assert not stale, f"docs/API.md lists keys the view does not have: {stale}"
+
+
+def test_claude_md_is_short():
+    assert len(_read("CLAUDE.md").splitlines()) < 60
