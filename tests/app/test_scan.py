@@ -6,8 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, audiveris_command, find_audiveris,
-                         kill_tree, progress_message, run_scan)
+from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanReport, ScanResult, audiveris_command,
+                         audiveris_export_command, find_audiveris, kill_tree, progress_message,
+                         read_scan_output, run_scan, transcribe)
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_audiveris.py"))]
 
@@ -53,9 +54,19 @@ def test_constants():
     assert SCAN_SUFFIXES == (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
 
 
+NO_SPLIT = "org.audiveris.omr.sheet.ProcessingSwitches.indentations=false"
+
+
 def test_command_shape():
+    # Movement splitting is off, or two movements overwrite each other's file.
     assert audiveris_command(Path("A.exe"), Path("in.pdf"), Path("out")) == [
-        "A.exe", "-batch", "-transcribe", "-export", "-output", "out", "--", "in.pdf"]
+        "A.exe", "-batch", "-transcribe", "-export", "-output", "out", "-constant", NO_SPLIT, "--", "in.pdf"]
+
+
+def test_export_command_shape():
+    assert audiveris_export_command(Path("A.exe"), Path("out/input.omr"), Path("out"), (1, 3, 4)) == [
+        "A.exe", "-batch", "-export", "-output", "out", "-sheets", "1", "3", "4",
+        "-constant", NO_SPLIT, "--", str(Path("out/input.omr"))]
 
 
 # --- Finding Audiveris ---
@@ -140,6 +151,11 @@ def test_progress_message_for_every_step(step, text):
     assert progress_message(f"INFO  [p]       StepMonitoring.java:98   | {step}") == text
 
 
+def test_progress_message_for_the_salvage_pass():
+    # The export-only pass prints no steps, only export lines.
+    assert progress_message("INFO  [input]  BookManager 300  | Exporting sheet(s): [#1]") == "Finishing…"
+
+
 def test_progress_message_ignores_other_lines():
     assert progress_message("fake: start") is None
     assert progress_message("") is None
@@ -205,7 +221,7 @@ def test_no_music_without_output_has_no_tail(tmp_path):
     assert str(e.value) == "The scanner did not find any music in this file."
 
 
-def test_error_tail_is_the_last_20_lines_without_log_columns(tmp_path):
+def test_error_tail_is_the_last_8_lines_without_log_columns(tmp_path):
     code = f"""
         for i in range(25):
             print(f"INFO  [page]   Something.java:{{i}}  | line {{i}}")
@@ -216,7 +232,41 @@ def test_error_tail_is_the_last_20_lines_without_log_columns(tmp_path):
         run_scan(python(code), tmp_path / "o")
     lines = str(e.value).split("\n")
     assert lines[0] == "The scanner did not find any music in this file."
-    assert lines[1:] == [f"line {i}" for i in range(6, 25)] + ["The collection of supported languages is empty"]
+    assert lines[1:] == [f"line {i}" for i in range(18, 25)] + ["The collection of supported languages is empty"]
+
+
+def test_error_tail_drops_stack_traces_and_repeats(tmp_path):
+    code = """
+        print("INFO  [p]  A 1  | first")
+        print("WARN  [p]  B 2  | same")
+        print("java.lang.Exception: Error in reaching step PAGE")
+        print("\\tat org.audiveris.omr.CLI.main(CLI.java:1)")
+        print("Caused by: java.lang.IllegalStateException")
+        print("\\t... 12 more")
+        print("WARN  [p]  B 2  | same")
+        print("INFO  [p]  C 3  | last")
+        """
+    with pytest.raises(ScanError) as e:
+        run_scan(python(code), tmp_path / "o")
+    assert str(e.value) == "The scanner did not find any music in this file.\nfirst\nsame\nlast"
+
+
+def test_error_for_a_page_without_staff_lines(tmp_path):
+    with pytest.raises(ScanError) as e:
+        run_scan(cmd(tmp_path / "nostaff.jpg", tmp_path / "o"), tmp_path / "o")
+    lines = str(e.value).split("\n")
+    assert lines[:2] == ["The scanner did not find any music in this file.",
+                         "It could not find staff lines: the picture may be too small, blurred or tilted."]
+    assert not any(line.startswith(("at ", "java.")) for line in lines)
+    assert lines[2:] == ["fake: start", "StepException: No regularly spaced lines found", "fake: done"]
+
+
+def test_scan_error_carries_every_output_line(tmp_path):
+    with pytest.raises(ScanError) as e:
+        run_scan(cmd(tmp_path / "preview.jpg", tmp_path / "o"), tmp_path / "o")
+    assert e.value.output[0] == "fake: start" and e.value.output[-1] == "fake: done"
+    assert len(e.value.output) == 11
+    assert ScanError("x").output == []
 
 
 def test_output_lines_are_stripped_and_blank_lines_skipped(tmp_path):
@@ -322,3 +372,112 @@ def test_exception_during_the_wait_kills_the_scanner(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         run_scan(cmd(tmp_path / "slow.pdf", tmp_path / "o"), tmp_path / "o")
     assert seen[0].poll() is not None
+
+
+# --- Reading the scanner's log (lines as real Audiveris 5.11 printed them for a phone photo) ---
+
+REAL_PHOTO_LINES = [
+    r"INFO  [input]                  Book 560  | 2 sheets in C:\Users\x\scan-1\input.jpg",
+    "INFO  [input]           ScaleBuilder 230  | Scale{ interline(10,11,12) line(1,2,4) beam(9)}",
+    "WARN  [input]            ClefBuilder 300  | Staff#1 no recognized header clef.",
+    "WARN  [input]            ClefBuilder 300  | Staff#4 no recognized header clef.",
+    "WARN  [input]            ClefBuilder 300  | Staff#5 no recognized header clef.",
+    "INFO  [input#2]         ScaleBuilder 230  | Scale{ interline(5,6,7) line(1,1,2) beam(4)}",
+    "WARN  [input#2]  StepException: No regularly spaced lines found",
+    "WARN  [input#2]            SheetStub 700  | Sheet input#2 flagged as invalid.",
+    "WARN  [input]                    CLI 420  | Exception occurred java.lang.Exception: Error in reaching step PAGE",
+]
+
+
+def test_read_scan_output_on_real_lines():
+    report = read_scan_output(REAL_PHOTO_LINES)
+    assert report == ScanReport(sheets=2, invalid_sheets=(2,), interline=11, clefless_staves=3)
+    assert report.valid_sheets == (1,)
+
+
+def test_read_scan_output_of_a_single_sheet():
+    report = read_scan_output(["INFO  [p]  StepMonitoring 98  | HEADS", "fake: done"])
+    assert report == ScanReport(sheets=None, invalid_sheets=(), interline=None, clefless_staves=0)
+    assert report.valid_sheets == ()
+
+
+def test_valid_sheets_leave_out_every_invalid_one():
+    lines = ["INFO  [b]  Book 560  | 5 sheets in b.pdf",
+             "WARN  [b#4]  SheetStub 700  | Sheet b#4 flagged as invalid.",
+             "WARN  [b#2]  SheetStub 700  | Sheet b#2 flagged as invalid."]
+    report = read_scan_output(lines)
+    assert report.invalid_sheets == (2, 4) and report.valid_sheets == (1, 3, 5)
+
+
+# --- Transcribing, with the salvage pass ---
+
+def export_cmd(out):
+    """An export command for the fake engine, like ``audiveris_export_command``."""
+    return lambda book, sheets: [*FAKE, "-batch", "-export", "-output", str(out),
+                                 "-sheets", *map(str, sheets), "--", str(book)]
+
+
+def test_transcribe_a_normal_page(tmp_path):
+    out = tmp_path / "o"
+    result = transcribe(cmd(tmp_path / "page.pdf", out), export_cmd(out), out)
+    assert isinstance(result, ScanResult)
+    assert [f.name for f in result.files] == ["page.mxl"] and result.skipped_sheets == ()
+    assert result.report == ScanReport(sheets=None, invalid_sheets=(), interline=None, clefless_staves=0)
+
+
+def test_transcribe_salvages_the_good_sheets(tmp_path):
+    out = tmp_path / "o"
+    started, lines = [], []
+    result = transcribe(cmd(tmp_path / "preview.jpg", out), export_cmd(out), out,
+                        on_start=started.append, on_output=lines.append)
+    assert result.files == [out / "preview.mxl"]
+    assert result.skipped_sheets == (2,)
+    assert result.report == ScanReport(sheets=2, invalid_sheets=(2,), interline=11, clefless_staves=3)
+    # Both processes were reported, so a caller could stop either.
+    assert len(started) == 2 and all(isinstance(p, subprocess.Popen) for p in started)
+    assert any("exported to" in line for line in lines)  # pass 2's output reached the caller
+
+
+def test_transcribe_re_raises_the_first_error_when_salvage_fails(tmp_path):
+    out = tmp_path / "o"
+    bad_export = lambda book, sheets: export_cmd(out)(book, [2])  # noqa: E731 - the fake refuses sheet 2
+    with pytest.raises(ScanError) as e:
+        transcribe(cmd(tmp_path / "preview.jpg", out), bad_export, out)
+    assert str(e.value).startswith("The scanner did not find any music in this file.")
+    assert "flagged as invalid" in str(e.value) and "no such sheet" not in str(e.value)
+
+
+def test_no_salvage_without_a_saved_book(tmp_path):
+    out = tmp_path / "o"
+    code = """
+        print("INFO  [b]  Book 560  | 2 sheets in b.pdf")
+        print("WARN  [b#2]  SheetStub 700  | Sheet b#2 flagged as invalid.")
+        """
+    calls = []
+    with pytest.raises(ScanError, match="did not find any music"):
+        transcribe(python(code), lambda book, sheets: calls.append(book) or ["x"], out)
+    assert calls == []
+
+
+def test_no_salvage_when_no_sheet_was_good(tmp_path):
+    out = tmp_path / "o"
+    code = f"""
+        from pathlib import Path
+        Path({str(out)!r}, "b.omr").write_text("x")
+        print("INFO  [b]  Book 560  | 1 sheets in b.pdf")
+        print("WARN  [b#1]  SheetStub 700  | Sheet b#1 flagged as invalid.")
+        """
+    calls = []
+    with pytest.raises(ScanError, match="did not find any music"):
+        transcribe(python(code), lambda book, sheets: calls.append(book) or ["x"], out)
+    assert calls == []
+
+
+@pytest.mark.parametrize("stem, text", [("slow", "took too long"), ("nostaff", "did not find any music")])
+def test_other_failures_are_not_salvaged(tmp_path, stem, text):
+    out = tmp_path / "o"
+    calls = []
+    with pytest.raises(ScanError, match=text):
+        transcribe(cmd(tmp_path / f"{stem}.pdf", out), lambda book, sheets: calls.append(book) or ["x"], out,
+                   timeout=1 if stem == "slow" else 60)
+    assert calls == []
