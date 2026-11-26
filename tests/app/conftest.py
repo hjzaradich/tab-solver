@@ -17,3 +17,9 @@ def _temp(tmp_path, monkeypatch):
     temp = tmp_path / "temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_window(monkeypatch):
+    """Safety net: no test may open a native window; tests that need the window path fake it."""
+    monkeypatch.setattr("tabapp.__main__.webview_available", lambda: False)

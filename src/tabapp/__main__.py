@@ -1,13 +1,15 @@
 """Command line entry point: ``python -m tabapp [FILE] [--browser] [--port N] [--no-open] [--debug]``.
 
-Builds the session and the local server, shows the page in the default browser and
-waits for Ctrl+C. (A native window is added by a later task; ``--browser`` is accepted
-now and behaves like the default.)
+Builds the session and the local server and shows the page in a native window
+(``tabapp.desktop``), or in the default browser with ``--browser`` or when pywebview or
+its window is unavailable. ``--window-selftest OUT`` checks the real window and writes
+the result as JSON to ``OUT``.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -17,6 +19,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from tabapp.applog import setup_logging
+from tabapp.desktop import run_desktop, webview_available, window_selftest
 from tabapp.server import AppServer, PortInUseError, make_server
 from tabapp.session import Session, SessionError
 
@@ -30,6 +33,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--browser", action="store_true", help="show the page in the web browser")
     p.add_argument("--port", type=int, default=0, help="port to listen on (default: any free one)")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
+    p.add_argument("--window-selftest", metavar="OUT", help="check the native window, write JSON to OUT")
     p.add_argument("--debug", action="store_true", help="write debug detail to the log")
     return p.parse_args(argv)
 
@@ -70,6 +74,37 @@ def wait_for_interrupt() -> None:
         pass
 
 
+def _show_window(session: Session, server: AppServer, args: argparse.Namespace) -> bool:
+    """Run the native window until it closes; False when it is unavailable (use the browser)."""
+    if not webview_available():
+        print("pywebview is not installed; opening in your browser instead.")
+        return False
+    try:
+        run_desktop(session, server, debug=args.debug)
+    except Exception:
+        log.exception("the app window could not be opened")
+        print("The app window could not be opened; opening in your browser instead.")
+        return False
+    return True
+
+
+def _run_selftest(args: argparse.Namespace) -> int:
+    """Run ``window_selftest`` and write its JSON to ``args.window_selftest``; 0 when ok."""
+    out = Path(args.window_selftest)
+    if not webview_available():
+        result = {"ok": False, "error": "pywebview is not installed"}
+    else:
+        session, server = start_app(args)
+        try:
+            result = window_selftest(session, server)
+        finally:
+            server.stop()
+            session.close()
+    out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the app; returns the process exit code."""
     # A windowed exe has no console, so its standard streams are None.
@@ -78,6 +113,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     args = parse_args(argv)
+    if args.window_selftest:
+        return _run_selftest(args)
     try:
         session, server = start_app(args)
     except PortInUseError as e:
@@ -87,6 +124,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Could not start on port {args.port}: {getattr(e, 'strerror', None) or e}")
         return 1
     try:
+        if not args.browser and _show_window(session, server, args):
+            return 0
         print(f"Tab Solver is running at {server.url}")
         if not args.no_open:
             webbrowser.open(server.url)
@@ -95,7 +134,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         server.stop()
         session.close()
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

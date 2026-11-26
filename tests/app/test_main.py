@@ -63,14 +63,14 @@ def no_wait(monkeypatch):
 
 
 def test_main_prints_url_opens_browser_and_returns_0(no_wait, capsys):
-    assert main([]) == 0
+    assert main(["--browser"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("Tab Solver is running at http://127.0.0.1:")
     assert no_wait == [out.split(" at ", 1)[1].strip()]
 
 
 def test_main_no_open_and_browser_flag(no_wait, capsys):
-    assert main(["--no-open"]) == 0
+    assert main(["--no-open", "--browser"]) == 0
     assert no_wait == []
     assert main(["--browser"]) == 0
     assert len(no_wait) == 1
@@ -90,7 +90,7 @@ def test_main_stops_server_and_closes_session(no_wait, monkeypatch, capsys):
         seen["session"], server = real_start(args)
         return seen["session"], server
     monkeypatch.setattr(app_main, "start_app", recording)
-    assert main(["--no-open"]) == 0
+    assert main(["--no-open", "--browser"]) == 0
     with pytest.raises(OSError):
         urllib.request.urlopen(seen["url"], timeout=2)
     assert not seen["session"]._work_dir.exists()
@@ -102,7 +102,7 @@ def test_main_stops_even_when_interrupted_with_error(monkeypatch):
     monkeypatch.setattr(app_main.AppServer, "stop", lambda self: (stopped.append(1), real(self)))
     monkeypatch.setattr(app_main, "wait_for_interrupt", lambda: (_ for _ in ()).throw(RuntimeError("x")))
     with pytest.raises(RuntimeError):
-        main(["--no-open"])
+        main(["--no-open", "--browser"])
     assert stopped
 
 
@@ -111,7 +111,7 @@ def test_main_reports_busy_port(no_wait, capsys):
     blocker = make_server(session)
     blocker.start()
     try:
-        assert main(["--no-open", "--port", str(blocker.port)]) == 1
+        assert main(["--no-open", "--browser", "--port", str(blocker.port)]) == 1
         assert capsys.readouterr().out.strip() == f"Port {blocker.port} is already in use."
     finally:
         blocker.stop()
@@ -121,7 +121,7 @@ def test_main_reports_busy_port(no_wait, capsys):
 def test_main_works_without_standard_streams(no_wait, monkeypatch):
     monkeypatch.setattr(sys, "stdout", None)
     monkeypatch.setattr(sys, "stderr", None)
-    assert main(["--no-open"]) == 0
+    assert main(["--no-open", "--browser"]) == 0
     assert isinstance(sys.stdout, io.TextIOBase) and isinstance(sys.stderr, io.TextIOBase)
     sys.stdout.close()
     sys.stderr.close()
@@ -136,7 +136,7 @@ def test_wait_for_interrupt_returns_on_ctrl_c(monkeypatch):
 
 @pytest.mark.parametrize("port", ["70000", "-1"])
 def test_main_reports_bad_port(no_wait, capsys, port):
-    assert main(["--no-open", "--port", port]) == 1
+    assert main(["--no-open", "--browser", "--port", port]) == 1
     out = capsys.readouterr().out
     assert out.startswith(f"Could not start on port {port}:") and "already in use" not in out
 
