@@ -88,6 +88,24 @@ section) when the cause is unclear.
   another file Tab Solver does not watch). Within two seconds the banner says
   "Saved changes are waiting."; then click **Load changes**.
 
+### "The piece is open in MuseScore. Load your changes or click Done before correcting it here."
+
+- **Cause:** while MuseScore has the piece, Tab Solver's own fixes (clef, key, Fix this note,
+  Undo, Redo) are paused: loading MuseScore's file would otherwise throw them away.
+- **Fix:** click **Load changes** (if you saved in MuseScore) and then **Done**, or **Done**
+  alone. Pins can be set at any time.
+
+### "Changes saved in MuseScore were not loaded."
+
+- **Cause:** the hand-off ended (**Done without loading**, another piece opened, a scan
+  finished, the part changed) while a save in MuseScore had not been loaded.
+- **Fix:** click **Edit in MuseScore…** again: it opens the piece as it is in Tab Solver, so
+  redo the change there, or in MuseScore use **File → Export** to keep your saved version as
+  MusicXML and open that in Tab Solver.
+- **Closing Tab Solver removes the hand-off file.** If MuseScore is still open on "Tab Solver
+  edit", its next Ctrl+S cannot save in place (MuseScore may ask where to save). Close
+  MuseScore first, or save from MuseScore under a name of your own.
+
 ### MuseScore opened, but shows an empty or wrong score
 
 - On its first run MuseScore shows welcome dialogs first; close them, the piece is in a tab

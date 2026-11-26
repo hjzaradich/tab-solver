@@ -85,6 +85,16 @@ def test_find_on_path(tmp_path, no_install, monkeypatch, name):
     assert find_musescore() == exe
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="PATHEXT is Windows-only")
+@pytest.mark.parametrize("suffix", [".cmd", ".bat", ".com"])
+def test_find_on_path_needs_an_exe(tmp_path, no_install, monkeypatch, suffix):
+    # A script next to the app (the current folder is searched too) must never be run.
+    make_exe(tmp_path / "env", "MuseScore4" + suffix)
+    make_exe(tmp_path / "bin", "mscore" + suffix)
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert find_musescore() is None
+
+
 def test_find_skips_unset_variables_and_missing_files(tmp_path, no_install, monkeypatch):
     for var in ("MUSESCORE_EXE", "ProgramFiles", "LOCALAPPDATA"):
         monkeypatch.delenv(var, raising=False)
@@ -175,14 +185,33 @@ def test_convert_slow_fake_times_out(tmp_path):
 
 # --- launching the window ---
 
-def test_launch_returns_a_live_process(tmp_path):
-    proc = launch([*FAKE, str(tmp_path / "x.mscz")])
-    try:
-        time.sleep(0.3)
-        assert proc.poll() is None  # the "window" keeps running; launch did not wait for it
-    finally:
-        proc.kill()
-        proc.wait()
+def test_launch_returns_the_id_of_a_live_process(tmp_path):
+    import warnings
+
+    from tabapp import musescore
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no ResourceWarning: the process object is kept
+        pid = launch([*FAKE, str(tmp_path / "x.mscz")])
+        import gc
+        gc.collect()
+    assert isinstance(pid, int)
+    time.sleep(0.3)
+    (proc,) = [p for p in musescore._LAUNCHED if p.pid == pid]
+    assert proc.poll() is None  # the "window" keeps running; launch did not wait for it
+    # (conftest kills it after the test)
+
+
+def test_launch_forgets_finished_windows(tmp_path):
+    from tabapp import musescore
+
+    first = launch([sys.executable, "-c", "pass"])
+    deadline = time.monotonic() + 10
+    while any(p.pid == first and p.poll() is None for p in musescore._LAUNCHED):
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    second = launch([*FAKE, str(tmp_path / "x.mscz")])
+    assert [p.pid for p in musescore._LAUNCHED] == [second]
 
 
 def test_launch_cannot_start(tmp_path):

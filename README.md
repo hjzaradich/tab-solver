@@ -126,10 +126,14 @@ Tab Solver finds it by itself.
 2. Make your changes in MuseScore and press **Ctrl+S** there (it saves in place, no
    questions). Tab Solver's banner then says "Saved changes are waiting."
 3. Click **Load changes** in Tab Solver. The tab is solved again; pins are cleared, because
-   the notes may have changed. **Undo** brings back the music from before.
+   the notes may have changed.
 
-You can go back and forth as often as you like; click **Done** when finished. Tab Solver
-never closes MuseScore: close it yourself.
+You can go back and forth as often as you like; click **Done** when finished (it says
+**Done without loading** while a save is waiting, and Tab Solver tells you the changes were
+not loaded). While MuseScore has the piece, the fixes in Tab Solver (clef, key, Fix this
+note, Undo, Redo) are paused, so nothing you change here is lost by the next load; after
+**Done**, **Undo** brings back the music from before. Tab Solver never closes MuseScore: close
+it yourself, before you close Tab Solver.
 
 ## Changing a note (pins)
 
@@ -308,9 +312,9 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1321 passed, 2 opt-in tests deselected, no warnings (2026-11-26, after Edit in MuseScore; 114 s) |
+| Automated tests (`python -m pytest`) | 1405 passed, 2 opt-in tests deselected, no warnings (2026-11-26, after the MuseScore review fixes; 144 s) |
 | Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
-| **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner |
+| **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner. After the review fixes: the banner appears at once, corrections are disabled with the reason (ArrowUp does nothing) while MuseScore has the piece and after a load until **Done**; **Done without loading** gives "Changes saved in MuseScore were not loaded." |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |
 | Fixing scanner mistakes, by hand in a browser | Sample: key of 3 sharps drawn and the Cs and Gs re-fretted, undone; a note moved up twice by keyboard with the popover following it; ♯, ♮, None; add above, delete; Ctrl+Z back to the start; light and dark, 900 px. Real scan of the test page: a note moved up and back; treble-8 clef (tab unchanged on Octave Auto, an octave lower on "As written") |
 | **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |

@@ -59,7 +59,7 @@ def test_key(session):
     v = session.edit({"op": "key", "fifths": 3})
     assert v["score"]["notation"]["key"] == 3
     assert names(v)[1] == "G#4" and names(v)[5] == "C#3"
-    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False}
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False, "locked": False, "locked_reason": None}
     assert v["focus_note"] is None
     assert v["document"]["revision"] == 2
 
@@ -107,7 +107,7 @@ def test_delete_the_grace_note_and_undo(session):
     assert v["score"]["stats"]["notes"] == 14 and v["focus_note"] == 12  # the E5 after it
     v = session.undo()
     assert v["score"]["stats"]["notes"] == 15 and v["focus_note"] is None
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True, "locked": False, "locked_reason": None}
 
 
 def test_delete_a_lone_note_leaves_a_rest(session):
@@ -140,7 +140,7 @@ def test_no_document():
             s.edit({"op": "key", "fifths": 1})
         assert s.undo()["document"] is None
         v = s.redo()
-        assert v["document"] is None and v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+        assert v["document"] is None and v["edits"] == {"count": 0, "can_undo": False, "can_redo": False, "locked": False, "locked_reason": None}
         assert v["focus_note"] is None
     finally:
         s.close()
@@ -247,11 +247,11 @@ def test_undo_and_redo_restore_exactly(session):
         v = session.undo()
         expected = (start, start_source) if i == 0 else after[i - 1]
         assert (state(v), source(session)) == expected, i
-    assert session.view()["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    assert session.view()["edits"] == {"count": 0, "can_undo": False, "can_redo": True, "locked": False, "locked_reason": None}
     for i in range(len(edits)):
         v = session.redo()
         assert (state(v), source(session)) == after[i], i
-    assert v["edits"] == {"count": len(edits), "can_undo": True, "can_redo": False}
+    assert v["edits"] == {"count": len(edits), "can_undo": True, "can_redo": False, "locked": False, "locked_reason": None}
 
 
 def test_nothing_to_undo_or_redo_returns_the_view_unchanged(session):
@@ -264,7 +264,7 @@ def test_a_new_correction_clears_redo(session):
     session.edit({"op": "key", "fifths": 1})
     session.undo()
     v = session.edit({"op": "key", "fifths": 2})
-    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False}
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False, "locked": False, "locked_reason": None}
 
 
 def test_history_holds_at_most_50(session):
@@ -273,7 +273,7 @@ def test_history_holds_at_most_50(session):
     assert v["edits"]["count"] == 50
     for _ in range(50):
         v = session.undo()
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True, "locked": False, "locked_reason": None}
     assert v["score"]["notation"]["key"] == 1  # the state before the first correction is out of reach
 
 
@@ -284,7 +284,7 @@ def test_history_holds_at_most_50(session):
 def test_a_correction_that_changes_nothing_adds_no_history(session, data):
     before, before_source = state(session.view()), source(session)
     v = session.edit(data)
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False, "locked": False, "locked_reason": None}
     assert state(v) == before and source(session) == before_source
     assert v["document"]["revision"] == 1
     assert not (session._work_dir / "incoming.musicxml").exists()
@@ -311,7 +311,7 @@ def test_opening_clears_history(session):
     session.undo()
     session.edit({"op": "key", "fifths": 1})
     v = session.open_path(STUDY)
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False, "locked": False, "locked_reason": None}
 
 
 def test_changing_part_clears_history(session, tmp_path):

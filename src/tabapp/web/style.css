@@ -1154,6 +1154,11 @@ body.is-busy .fix-button[aria-disabled="true"] { transition: opacity 0.12s ease 
 
 .external-row { margin-top: 12px; }
 
+/* Why the corrections are unavailable while MuseScore has the piece. */
+.locked-hint { margin-bottom: 8px; color: var(--ink-soft); }
+
+.fix-note .locked-hint { margin: 4px 0 0; }
+
 .popover-actions,
 .dialog-actions {
   display: flex;

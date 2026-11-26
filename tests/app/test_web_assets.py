@@ -294,6 +294,36 @@ def test_page_sends_the_musescore_commands():
     assert 'request("GET", "/api/external")' in _text("api.js")
     # The banner text, the state and whether MuseScore was found all come from the view.
     for word in ("external.message", "external.changed", "external.found", "external.download_url",
+                 "external.done_label", "external.starting_message", "edits.locked", "edits.locked_reason",
                  "choose_musescore", '"pagehide"'):
         assert word in app, word
+    assert "Done without loading" not in app  # the label comes from the view
     assert "MuseScore not found" in app
+
+
+def _function(app: str, name: str) -> str:
+    return re.search(rf"function {name}\([^)]*\) \{{(.*?)\n\}}", app, re.S).group(1)
+
+
+def test_one_program_dialog_at_a_time():
+    app = _text("app.js")
+    assert "closeMuseScoreDialog" in _function(app, "openScannerDialog")
+    assert "closeScannerDialog" in _function(app, "openMuseScoreDialog")
+
+
+def test_corrections_are_locked_while_musescore_has_the_piece():
+    app = _text("app.js")
+    # The keyboard shortcuts and the correction commands check the lock.
+    for name in ("onPopoverKey", "onHistoryKey", "correctNote", "correct", "stepHistory"):
+        assert "locked" in _function(app, name).lower(), name
+    sync = _function(app, "syncDisabled")
+    assert "locked" in sync and "FIX_BUTTONS" in sync and "LOCKED_SELECTS" in sync
+    assert re.search(r"const LOCKED_SELECTS = \[els\.clefSelect, els\.keySelect\]", app)
+    assert "external-locked" in _text("index.html") or "edit-locked" in _text("index.html")
+
+
+def test_the_start_shows_its_banner_at_once():
+    app = _text("app.js")
+    start = _function(app, "editInMuseScore")
+    # The page's own in-flight state shows the banner; polling starts from the reply.
+    assert "startExternalPolling" not in start and "externalStarting" in start

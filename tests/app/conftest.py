@@ -26,6 +26,19 @@ def _no_real_window(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_leftover_musescore_windows():
+    """Safety net: every (fake) MuseScore window a test started is killed after it."""
+    yield
+    from tabapp import musescore
+
+    for proc in list(musescore._LAUNCHED):
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
+    musescore._LAUNCHED.clear()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_message_box(monkeypatch):
     """Safety net: the "Click OK to quit" box would block a test forever; fail instead."""
     def refuse():

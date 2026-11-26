@@ -44,10 +44,10 @@ why it matters. Remove a line when it is done.
 ## MuseScore hand-off (`src/tabapp/musescore.py`, "Editing in MuseScore" in `session.py`)
 
 - **MuseScore may re-notate rhythms and voices** — a round trip of the study keeps every pitch, but MuseScore can rewrite voices, rests or tied notes, so note ids (and the page's selection) may shift even where the player changed nothing. Pins are cleared anyway (M3); its layout changes are irrelevant (the app ignores layout).
+- **Pins are allowed while MuseScore has the piece, and are cleared by the next load** — M10 keeps pins usable during a hand-off; a load clears them (M3) with a notice. Carrying pins across a load needs note matching.
 - **A forced kill of Tab Solver can take MuseScore with it** — `launch` starts it detached, but it is still a child in Windows' process tree, so `taskkill /T` on Tab Solver (as in the self-test scripts) ends it too. A normal close never does (M4).
 - **No way back to automatic MuseScore detection from the page** — like the scanner: `Session.set_musescore_path("")` exists, nothing calls it.
 - **`view()` checks the disk for MuseScore on every call** — `find_musescore` — as for Audiveris above.
-- **A changed part list is not announced** — after a load whose file has fewer parts than the part shown, the load is refused with "This file has no part N."; choosing part 1 first is the workaround.
 
 ## Server (`src/tabapp/server.py`)
 

@@ -113,7 +113,7 @@ def find_audiveris(configured: str = "") -> Path | None:
     Returns the first existing file among: ``configured`` (when non-empty),
     ``$AUDIVERIS_EXE``, the usual install folders under ``%ProgramFiles%``,
     ``%ProgramFiles(x86)%`` and ``%LOCALAPPDATA%\\Programs``, and ``Audiveris`` on
-    the ``PATH``. Unset environment variables are skipped. The file system is
+    the ``PATH`` (a ``.exe`` only, see ``which_program``). Unset environment variables are skipped. The file system is
     checked on every call, so the answer follows installs and uninstalls.
     """
     candidates: list[str] = []
@@ -129,8 +129,22 @@ def find_audiveris(configured: str = "") -> Path | None:
     for candidate in candidates:
         if Path(candidate).is_file():
             return Path(candidate)
-    found = shutil.which("Audiveris")
-    return Path(found) if found else None
+    return which_program("Audiveris")
+
+
+def which_program(name: str) -> Path | None:
+    """The program ``name`` found on the ``PATH``, or ``None``; on Windows only a ``.exe``.
+
+    WHY: on Windows ``shutil.which`` also accepts ``.cmd``/``.bat`` files (any ``PATHEXT``
+    suffix) and searches the current folder first, so a script lying next to the app could
+    otherwise be run in place of the program.
+    """
+    found = shutil.which(name)
+    if not found:
+        return None
+    if sys.platform == "win32" and Path(found).suffix.lower() != ".exe":
+        return None
+    return Path(found)
 
 
 def audiveris_command(exe: Path, src: Path, out_dir: Path) -> list[str]:

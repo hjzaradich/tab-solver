@@ -8,7 +8,8 @@
 - a ``src`` or ``dst`` stem containing ``fail``: exits 1 writing nothing;
 - containing ``slow``: sleeps 30 s first (tests must stop it), then behaves normally;
 - containing ``empty``: exits 0 writing an empty ``dst``.
-Anything else it cannot do exits 2.
+Anything else it cannot do exits 2. ``--delay SECONDS`` before ``-o`` waits that long first
+(tests use it to act while a conversion runs).
 
 ``python fake_musescore.py <file>`` (no ``-o``) is the "window": it sleeps until killed.
 Tests must kill every window they start.
@@ -48,6 +49,10 @@ def convert(src: Path, dst: Path) -> int:
 
 
 def main(argv: list[str]) -> int:
+    if "--delay" in argv:
+        i = argv.index("--delay")
+        time.sleep(float(argv[i + 1]))
+        argv = argv[:i] + argv[i + 2:]
     if "-o" in argv:
         i = argv.index("-o")
         dst = Path(argv[i + 1])

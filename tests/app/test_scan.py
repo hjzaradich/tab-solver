@@ -105,6 +105,16 @@ def test_find_on_path(tmp_path, no_install, monkeypatch):
     assert find_audiveris() == exe
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="PATHEXT is Windows-only")
+@pytest.mark.parametrize("suffix", [".cmd", ".bat"])
+def test_find_on_path_needs_an_exe(tmp_path, no_install, monkeypatch, suffix):
+    # A script next to the app (the current folder is searched too) must never be run.
+    make_exe(tmp_path / "env").rename(tmp_path / "env" / ("Audiveris" + suffix))
+    make_exe(tmp_path / "bin").rename(tmp_path / "bin" / ("Audiveris" + suffix))
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    assert find_audiveris() is None
+
+
 def test_find_none(tmp_path, no_install):
     assert find_audiveris() is None
     # A configured path that does not exist, or is a folder, is skipped rather than returned.

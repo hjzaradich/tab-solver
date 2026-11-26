@@ -197,9 +197,9 @@ def test_edit_undo_redo_routes(srv):
     assert (r.status, r.json) == (400, {"error": "Open a piece first."})
     open_sample(srv)
     v = call(srv, "POST", "/api/edit", {"op": "move", "note_id": 0, "steps": 1})
-    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False} and v["focus_note"] == 0
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False, "locked": False, "locked_reason": None} and v["focus_note"] == 0
     v = call(srv, "POST", "/api/undo")
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True, "locked": False, "locked_reason": None}
     v = call(srv, "POST", "/api/redo", {})
     assert v["edits"]["count"] == 1
     assert call(srv, "POST", "/api/undo", b"")["edits"]["count"] == 0
@@ -604,19 +604,10 @@ FAKE_MUSESCORE = [sys.executable, str(Path(__file__).with_name("fake_musescore.p
 
 
 @pytest.fixture
-def musescore_srv(monkeypatch):
-    """A server whose session runs the fake MuseScore; every fake window is killed afterwards."""
-    from tabapp import musescore
+def musescore_srv():
+    """A server whose session runs the fake MuseScore (conftest kills every fake window afterwards)."""
     from tabapp.settings import Settings
 
-    windows = []
-    real = musescore.launch
-
-    def recording(command):
-        windows.append(real(command))
-        return windows[-1]
-
-    monkeypatch.setattr(musescore, "launch", recording)
     s = Session(settings=Settings(musescore_path=sys.executable),
                 musescore_convert_command=lambda exe, src, dst: [*FAKE_MUSESCORE, "-o", str(dst), str(src)],
                 musescore_open_command=lambda exe, f: [*FAKE_MUSESCORE, str(f)])
@@ -625,9 +616,6 @@ def musescore_srv(monkeypatch):
     yield server, s
     server.stop()
     s.close()
-    for proc in windows:
-        proc.kill()
-        proc.wait()
 
 
 def test_external_routes(musescore_srv, tmp_path):
@@ -637,7 +625,7 @@ def test_external_routes(musescore_srv, tmp_path):
     from tabsolver.musicxml_edit import delete_note
 
     srv, s = musescore_srv
-    idle = {"state": "idle", "changed": False, "message": ""}
+    idle = {"state": "idle", "changed": False, "message": "", "done_label": "Done"}
     assert call(srv, "GET", "/api/external") == idle
     assert raw(srv, "POST", "/api/external/start").json == {"error": "Open a piece first."}
     open_sample(srv)
@@ -665,3 +653,21 @@ def test_external_routes(musescore_srv, tmp_path):
     assert raw(srv, "POST", "/api/external/load").json == {"error": "Nothing is being edited in MuseScore."}
     assert raw(srv, "GET", "/api/external/start").status == 405
     assert raw(srv, "GET", "/api/external", token=None).status == 403
+
+
+def test_no_corrections_over_http_while_open(musescore_srv):
+    srv, s = musescore_srv
+    locked = "The piece is open in MuseScore. Load your changes or click Done before correcting it here."
+    open_sample(srv)
+    v = call(srv, "POST", "/api/external/start")
+    assert v["edits"]["locked"] is True and v["edits"]["locked_reason"] == locked
+    rev = v["document"]["revision"]
+    for path, body in (("/api/edit", {"op": "key", "fifths": 1, "revision": rev}),
+                       ("/api/undo", {"revision": rev}), ("/api/redo", {"revision": rev})):
+        r = raw(srv, "POST", path, body)
+        assert (r.status, r.json) == (400, {"error": locked}), path
+    assert call(srv, "POST", "/api/pin", {"note_id": 0, "string": 2, "fret": 5})["pins"] == {"0": [2, 5]}
+    v = call(srv, "POST", "/api/external/end")
+    assert v["edits"]["locked"] is False
+    rev = v["document"]["revision"]
+    assert call(srv, "POST", "/api/edit", {"op": "key", "fifths": 1, "revision": rev})["edits"]["count"] == 1

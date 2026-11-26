@@ -3,7 +3,8 @@
 This module knows how to find MuseScore, build its two command lines (a headless
 conversion, ``MuseScore4.exe -o <dst> <src>``, whose output format follows ``dst``'s
 extension; and opening its window on a file), run a conversion with a time limit, and
-start the window detached so it outlives nothing and blocks nothing. It knows nothing
+start the window detached so it blocks nothing (``launch`` keeps the process objects of
+the windows it started in ``_LAUNCHED`` and hands out only their ids). It knows nothing
 about the session; ``session.py`` orchestrates the hand-off.
 """
 
@@ -11,13 +12,12 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Callable, Sequence
 
-from tabapp.scan import kill_tree
+from tabapp.scan import kill_tree, which_program
 
 log = logging.getLogger("tabapp")
 
@@ -33,6 +33,11 @@ _OUTPUT_LINES = 8  # converter output lines kept in the log on failure
 
 _CANNOT_CONVERT = "MuseScore could not convert the piece."
 
+# The windows launch() started that may still run. WHY: dropping a Popen whose process
+# still runs makes Python warn (ResourceWarning) and the app never waits for a window, so
+# the objects are kept here for the life of the app, and forgotten once they have ended.
+_LAUNCHED: list[subprocess.Popen] = []
+
 
 class MuseScoreError(Exception):
     """MuseScore could not do what was asked; the message is written for the player."""
@@ -46,8 +51,9 @@ def find_musescore(configured: str = "") -> Path | None:
     ``%ProgramFiles%\\MuseScore Studio 4\\bin\\MuseScore4.exe``,
     ``%ProgramFiles%\\MuseScore 3\\bin\\MuseScore3.exe``,
     ``%LOCALAPPDATA%\\Programs\\MuseScore 4\\bin\\MuseScore4.exe``, then ``MuseScore4``,
-    ``MuseScore3`` or ``mscore`` on the ``PATH``. Unset variables are skipped. The file
-    system is checked on every call, so the answer follows installs and uninstalls.
+    ``MuseScore3`` or ``mscore`` on the ``PATH`` (a ``.exe`` only, see
+    ``scan.which_program``). Unset variables are skipped. The file system is checked on
+    every call, so the answer follows installs and uninstalls.
     """
     candidates: list[str] = []
     if configured:
@@ -64,9 +70,9 @@ def find_musescore(configured: str = "") -> Path | None:
         if Path(candidate).is_file():
             return Path(candidate)
     for name in ("MuseScore4", "MuseScore3", "mscore"):
-        found = shutil.which(name)
-        if found:
-            return Path(found)
+        found = which_program(name)
+        if found is not None:
+            return found
     return None
 
 
@@ -128,13 +134,17 @@ def _stop(proc: subprocess.Popen) -> None:
         pass  # a pipe still held by a stray process: give up on reading it
 
 
-def launch(command: Sequence[str]) -> subprocess.Popen:
-    """Start MuseScore's window with ``command``, detached, and return at once with the process.
+def launch(command: Sequence[str]) -> int:
+    """Start MuseScore's window with ``command``, detached; return at once with its process id.
 
-    Raises ``MuseScoreError`` when it cannot be started.
+    The app never waits for it nor stops it. Raises ``MuseScoreError`` when it cannot be
+    started.
     """
+    _LAUNCHED[:] = [p for p in _LAUNCHED if p.poll() is None]
     try:
-        return subprocess.Popen(list(command), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        proc = subprocess.Popen(list(command), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL, close_fds=True, creationflags=_DETACHED)
     except OSError as e:
         raise MuseScoreError(f"MuseScore could not be started: {e.strerror or e}") from e
+    _LAUNCHED.append(proc)
+    return proc.pid

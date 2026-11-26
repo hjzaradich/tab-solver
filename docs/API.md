@@ -322,7 +322,12 @@ path is ever sent: the files are the session's own.
 Refusals: `Open a piece first.`; `Editing in MuseScore needs the free program MuseScore
 Studio, which was not found on this computer. Install it, then try again.`; `MuseScore could
 not convert the piece.`; `MuseScore took too long and was stopped.`; `MuseScore could not be
-started: <reason>`; `Tab Solver is closing.` After a refusal the state is `"idle"`.
+started: <reason>`; `MuseScore could not be opened.` (an unexpected failure, logged with its
+traceback); `Tab Solver is closing.` After a refusal the state is `"idle"`.
+
+While a hand-off is `starting` or `open` the piece cannot be corrected here:
+`POST /api/edit`, `/api/undo` and `/api/redo` are refused with `The piece is open in MuseScore. Load your changes or click Done before correcting it here.`
+(`edits.locked`); pins still work. A part change ends the hand-off.
 
 ```
 POST /api/external/start
@@ -336,7 +341,8 @@ The hand-off alone (`Session.external_status`), for polling every 2 seconds whil
 
 ```
 GET /api/external
-200 {"state": "open", "changed": true, "message": "Editing in MuseScore. Save there with Ctrl+S, then load your changes here."}
+200 {"state": "open", "changed": true, "message": "Editing in MuseScore. Save there with Ctrl+S, then load your changes here.",
+     "done_label": "Done without loading"}
 ```
 
 ### POST /api/external/load
@@ -347,7 +353,9 @@ piece exactly as a correction is loaded: all-or-nothing, one entry in the undo h
 (`edits`), redo cleared, `document.revision` + 1, the document's name, kind and scan stay.
 Pins are cleared (note ids cannot be matched across an outside edit), with the notice
 `Loaded your changes from MuseScore. Pins were cleared because the notes may have
-changed.` (the second sentence only when there were pins). The hand-off stays open.
+changed.` (the second sentence only when there were pins). The hand-off stays open. When
+MuseScore's file has fewer parts than the part shown, part 1 is shown instead, with the
+notice `MuseScore's file has fewer parts; showing part 1.` (undo brings back the part too).
 Optional body `{"revision": n}` (see above).
 
 Refusals: `Nothing is being edited in MuseScore.`; `No saved changes were found. In
@@ -364,7 +372,9 @@ POST /api/external/load
 
 **Done**: `Session.end_external_edit`. The state goes back to `"idle"` and the app forgets
 the file; MuseScore is not touched (closing it is the player's business). Harmless when
-idle. Opening another piece and closing the app end the hand-off too.
+idle. Opening another piece (also a scan result), changing the part and closing the app end
+the hand-off too. Whenever a hand-off ends with a save not yet loaded (`external.changed`),
+except on closing, the notice `Changes saved in MuseScore were not loaded.` says so.
 
 ```
 POST /api/external/end
@@ -444,6 +454,8 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `edits.count` | int | Corrections that can be undone (the undo history holds at most 50) |
 | `edits.can_undo` | bool | **Undo** is possible |
 | `edits.can_redo` | bool | **Redo** is possible (an undone correction, until a new correction is made) |
+| `edits.locked` | bool | True while a MuseScore hand-off is `starting` or `open`: corrections, undo and redo are refused (the page disables them) |
+| `edits.locked_reason` | string or null | `The piece is open in MuseScore. Load your changes or click Done before correcting it here.` while locked, else `null` |
 | `external` | object | The "Edit in MuseScore" hand-off (see [below](#external)) |
 | `focus_note` | int or null | One-shot, like `notices`: after a correction, the note the page keeps selected (its popover re-anchors to it): the same note after a move or an accidental change (its new id), the new note after an add; after a delete the note keyboard focus goes to (see `focus_only`); `null` after a key or clef change, undo and redo, and in every other view |
 | `focus_only` | bool | One-shot: `true` only after a delete that left a neighbour: `focus_note` is then the nearest remaining note in the deleted note's column (by pitch), else the first note of the next column, and the page moves keyboard focus to it **without** opening its popover. `false` otherwise (after deleting the last note, `focus_note` is `null` and focus goes to the tab) |
@@ -668,12 +680,14 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 
 The hand-off to MuseScore Studio (`Session.start_external_edit` and friends; see
 [ARCHITECTURE.md](ARCHITECTURE.md#editing-in-musescore)). The first three keys are also
-what `GET /api/external` returns.
+what `GET /api/external` returns, with `external.done_label`.
 
 | Key | Meaning |
 | --- | --- |
 | `external.state` | `"idle"`, `"starting"` (converting the piece for MuseScore, 5–7 s) or `"open"` (MuseScore's window was opened on it) |
 | `external.changed` | True while `open` when the hand-off file was saved since the app wrote it or last loaded it (its modification time changed) |
+| `external.done_label` | The **Done** button's text: `Done`, or `Done without loading` while `changed` |
+| `external.starting_message` | `Opening the piece in MuseScore…`: the page shows it at once while its start command is on its way, before the server says `starting` |
 | `external.message` | The banner sentence for the state: `""`, `Opening the piece in MuseScore…`, or `Editing in MuseScore. Save there with Ctrl+S, then load your changes here.` |
 | `external.program` | `"MuseScore"` |
 | `external.found` | True when `find_musescore` finds the program now |

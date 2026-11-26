@@ -75,7 +75,7 @@ def test_empty_session_view(session, monkeypatch):
     assert v["scanner"] == {"path": "", "found": False,
                             "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
     assert v["display"] == {"show_notation": False}
-    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False, "locked": False, "locked_reason": None}
     assert v["focus_note"] is None and v["focus_only"] is False
 
 

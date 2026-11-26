@@ -63,6 +63,8 @@ const els = {
   clearPins: byId("clear-pins"),
   musicPanel: byId("music-panel"),
   musicForm: byId("music-form"),
+  editLocked: byId("edit-locked"),
+  fixLocked: byId("fix-locked"),
   musescoreButton: byId("musescore-button"),
   clefSelect: byId("clef-select"),
   clefHint: byId("clef-hint"),
@@ -148,6 +150,7 @@ let scanRefreshing = false;    // the full view is being fetched after a scan en
 let dismissedScanError = "";   // the scan error the player closed
 let externalPolling = false;   // the MuseScore hand-off is being followed
 let externalTimer = null;      // the one timer of that polling (a chain of timeouts)
+let externalStarting = false;  // "Edit in MuseScore…" was sent and has not answered yet
 let focusBeforeBusy = null;    // where focus was when controls were disabled
 let lastTabWidth = 0;          // the width the tab was last wrapped to
 
@@ -155,7 +158,6 @@ const BUSY_DELAY_MS = 150;     // fast commands never flash the busy indicator
 const NOTICE_MS = 6000;
 const SCAN_POLL_MS = 1000;
 const EXTERNAL_POLL_MS = 2000;
-const EXTERNAL_FIRST_POLL_MS = 300; // soon after "Edit in MuseScore…", to show "Opening…"
 const NARROW = window.matchMedia("(max-width: 1099px)");
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -233,7 +235,9 @@ const FIX_BUTTONS = [els.fixUp, els.fixDown, els.fixOctaveUp, els.fixOctaveDown,
   els.fixNatural, els.fixNone, els.fixAddAbove, els.fixAddBelow, els.fixDelete];
 const ACCIDENTAL_BUTTONS = [els.fixSharp, els.fixFlat, els.fixNatural, els.fixNone];
 const BUSY_BUTTONS = [els.openButton, els.exportButton, els.emptyOpen, els.sampleButton,
-  els.clearPins, els.popoverUnpin, els.musescoreButton, els.externalLoad, els.externalDone, ...FIX_BUTTONS];
+  els.clearPins, els.popoverUnpin, els.externalLoad, els.externalDone];
+// Disabled while busy AND while MuseScore has the piece (edits.locked).
+const LOCKED_SELECTS = [els.clefSelect, els.keySelect];
 
 /** Enable or disable the controls from the busy state and the view (custom tuning, history). */
 function syncDisabled() {
@@ -246,8 +250,32 @@ function syncDisabled() {
   const buttons = [...BUSY_BUTTONS, ...els.popoverRows.querySelectorAll("button")];
   for (const button of buttons) button.setAttribute("aria-disabled", busy ? "true" : "false");
   const edits = view ? view.edits : null;
-  els.undoButton.setAttribute("aria-disabled", String(busy || !(edits && edits.can_undo)));
-  els.redoButton.setAttribute("aria-disabled", String(busy || !(edits && edits.can_redo)));
+  // While MuseScore has the piece, the corrections wait (the view says why).
+  const locked = editsLocked();
+  const reason = locked ? edits.locked_reason : "";
+  for (const control of LOCKED_SELECTS) {
+    control.disabled = busy || locked;
+    control.title = reason;
+  }
+  for (const button of FIX_BUTTONS) {
+    button.setAttribute("aria-disabled", String(busy || locked));
+    button.title = reason;
+  }
+  els.undoButton.setAttribute("aria-disabled", String(busy || locked || !(edits && edits.can_undo)));
+  els.redoButton.setAttribute("aria-disabled", String(busy || locked || !(edits && edits.can_redo)));
+  els.undoButton.title = els.redoButton.title = reason;
+  for (const hint of [els.editLocked, els.fixLocked]) {
+    hint.textContent = reason;
+    hint.hidden = !locked;
+  }
+  const external = view ? view.external : null;
+  const handOff = externalStarting || Boolean(external && external.state !== "idle");
+  els.musescoreButton.setAttribute("aria-disabled", String(busy || handOff));
+}
+
+/** True while MuseScore has the piece: no corrections, undo or redo (the server refuses them too). */
+function editsLocked() {
+  return Boolean(view && view.edits && view.edits.locked);
 }
 
 /** After a command: if disabling a control took focus away, give it back. */
@@ -638,7 +666,7 @@ function placePopover() {
  * reply's focus_note says which note the popover follows; the server decides the rest.
  */
 function correct(body) {
-  if (!view || !view.document || isBusy()) return;
+  if (!view || !view.document || isBusy() || editsLocked()) return;
   runCommand(async () => followFocus(await post("/api/edit", withRevision(body))));
 }
 
@@ -676,7 +704,7 @@ function queueKey(task) {
  * turn (see queueKey) and names the note the popover shows by then.
  */
 function correctNote(body, queued = false) {
-  if (!popover || !view) return;
+  if (!popover || !view || editsLocked()) return;
   const send = async () => {
     if (!popover) return null; // closed while waiting
     return followFocus(await post("/api/edit", withRevision({ ...body, note_id: popover.noteId })));
@@ -690,6 +718,7 @@ function correctNote(body, queued = false) {
  * keyboard (`queued`) it waits its turn and is checked when it runs.
  */
 function stepHistory(which, queued = false) {
+  if (editsLocked()) return;
   const possible = () => Boolean(view && (which === "undo" ? view.edits.can_undo : view.edits.can_redo));
   const send = async () => {
     if (!possible()) return null;
@@ -733,7 +762,7 @@ function inTextField(element) {
 
 /** In the open popover: ArrowUp/ArrowDown move the note a step (with Shift an octave), Delete deletes it. */
 function onPopoverKey(event) {
-  if (!popover || els.fixNote.hidden || inTextField(event.target)) return;
+  if (!popover || els.fixNote.hidden || editsLocked() || inTextField(event.target)) return;
   if (event.ctrlKey || event.altKey || event.metaKey) return;
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
     event.preventDefault();
@@ -750,6 +779,7 @@ function onPopoverKey(event) {
 /** Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo; not while typing in a text field. */
 function onHistoryKey(event) {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || inTextField(document.activeElement)) return;
+  if (editsLocked()) return; // the browser's own Ctrl+Z is left alone too
   const key = event.key.toLowerCase();
   if (key === "z" && !event.shiftKey) {
     event.preventDefault();
@@ -931,15 +961,17 @@ async function pollScan() {
 
 function openScannerDialog() {
   closePopover(false);
+  closeMuseScoreDialog(false); // one dialog at a time
   els.scannerDialog.hidden = false;
   fillScannerDialog(view);
   els.scannerClose.focus();
 }
 
-function closeScannerDialog() {
+/** Close the scanner dialog; with `returnFocus` (the default) focus goes back to its button. */
+function closeScannerDialog(returnFocus = true) {
   if (els.scannerDialog.hidden) return;
   els.scannerDialog.hidden = true;
-  els.scannerButton.focus();
+  if (returnFocus) els.scannerButton.focus();
 }
 
 function fillScannerDialog(v) {
@@ -998,31 +1030,45 @@ function openDownloadLink(event) {
 
 // ---------------------------------------------------------------- editing in MuseScore
 
-/** The MuseScore banner for `external` ({state, changed, message, ...}); hidden while idle. */
+/**
+ * The MuseScore banner for `external` ({state, changed, message, done_label, ...}); hidden
+ * while idle. While the page's own start command is in flight (externalStarting) it shows
+ * the view's starting_message at once, before the server could be asked.
+ */
 function renderExternal(external) {
-  const active = Boolean(external) && external.state !== "idle";
+  if (!external) return;
+  const starting = externalStarting && external.state === "idle";
+  const active = starting || external.state !== "idle";
   els.externalBanner.hidden = !active;
   if (!active) return;
   const open = external.state === "open";
-  els.externalMessage.textContent = external.message;
+  els.externalMessage.textContent = starting ? external.starting_message : external.message;
   els.externalSpinner.hidden = open;
   els.externalLoad.hidden = !open;
   els.externalDone.hidden = !open;
+  els.externalDone.textContent = external.done_label;
   els.externalWaiting.hidden = !(open && external.changed);
 }
 
 /** Edit in MuseScore…: start the hand-off, or explain where to get MuseScore when it is missing. */
 function editInMuseScore() {
-  if (!view || !view.document || isBusy()) return;
+  if (!view || !view.document || isBusy() || externalStarting || view.external.state !== "idle") return;
   if (!view.external.found) {
     openMuseScoreDialog();
     return;
   }
   closePopover(false);
-  runCommand(() => {
-    // The conversion takes seconds; polling meanwhile shows the server's "Opening…" banner.
-    startExternalPolling(EXTERNAL_FIRST_POLL_MS);
-    return post("/api/external/start");
+  // The conversion takes seconds: the banner shows at once from this in-flight state, and
+  // polling starts from the reply (applyView), so a poll can never race the start.
+  externalStarting = true;
+  renderExternal(view.external);
+  syncDisabled();
+  runCommand(async () => {
+    try {
+      return await post("/api/external/start");
+    } finally {
+      externalStarting = false;
+    }
   });
 }
 
@@ -1070,10 +1116,13 @@ async function pollExternal() {
   if (!externalPolling) return; // stopped while waiting
   if (status && view) {
     // The status is the newest word on the hand-off; the rest of the view is unchanged.
+    const wasActive = view.external.state !== "idle";
     view.external = { ...view.external, ...status };
     renderExternal(view.external);
     if (status.state === "idle") {
       stopExternalPolling();
+      // Ended elsewhere (another window): the rest of the view (the lock) is stale too.
+      if (wasActive) runCommand(() => getState());
       return;
     }
   }
@@ -1082,15 +1131,17 @@ async function pollExternal() {
 
 function openMuseScoreDialog() {
   closePopover(false);
+  closeScannerDialog(false); // one dialog at a time
   els.musescoreDialog.hidden = false;
   fillMuseScoreDialog(view);
   els.musescoreClose.focus();
 }
 
-function closeMuseScoreDialog() {
+/** Close the MuseScore dialog; with `returnFocus` (the default) focus goes back to its button. */
+function closeMuseScoreDialog(returnFocus = true) {
   if (els.musescoreDialog.hidden) return;
   els.musescoreDialog.hidden = true;
-  els.musescoreButton.focus();
+  if (returnFocus) els.musescoreButton.focus();
 }
 
 function fillMuseScoreDialog(v) {

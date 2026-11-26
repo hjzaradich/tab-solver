@@ -180,7 +180,7 @@ For what the corrector cannot do (rhythm, notes where nothing sounds, bar lines)
 
 | Step | Thread | Where |
 | --- | --- | --- |
-| Click **Edit in MuseScore…** (Music section) | browser main thread | `editInMuseScore` in `app.js`: `external.found` false → the MuseScore dialog; else `runCommand` starts polling (first poll after 300 ms) and sends `POST /api/external/start` |
+| Click **Edit in MuseScore…** (Music section) | browser main thread | `editInMuseScore` in `app.js`: `external.found` false → the MuseScore dialog; else `externalStarting` shows the banner at once (`external.starting_message`) and `runCommand` sends `POST /api/external/start`; polling starts from its reply |
 | Prepare | HTTP thread, **lock held** | `Session.start_external_edit`: refuse after `close()`, without a document, without MuseScore (`find_musescore`); copy `source.musicxml` to `work_dir/musescore-N/start.musicxml`; build both commands; `_ext_state = "starting"`, `_external` = a new `_External` |
 | Convert | HTTP thread, **lock not held** | `_external_convert` → `musescore.convert([MuseScore4.exe, -o, "Tab Solver edit.mscz", start.musicxml])` (5–7 s; the process is registered so `close()` can kill it). Meanwhile every other command works and `GET /api/external` says `starting`: the page shows `Opening the piece in MuseScore…` |
 | Open the window | HTTP thread, **lock held** | only if the same `_External` is still current: remember the file's modification time (`seen`), `musescore.launch([MuseScore4.exe, "Tab Solver edit.mscz"])` (detached), `state = "open"`, log `MuseScore opened on the piece (process N)` |
@@ -188,9 +188,12 @@ For what the corrector cannot do (rhythm, notes where nothing sounds, bar lines)
 | Notice the save | browser main thread, every 2 s | `pollExternal` → `GET /api/external` → `external_status()`: `changed` = the file's time differs from `seen` → `Saved changes are waiting.` next to **Load changes** |
 | Click **Load changes** | HTTP thread | `load_external_edit`: refuse when not open or nothing changed; with the lock released convert the `.mscz` to `back-K.musicxml`; with the lock again `to_plain_xml` → `incoming.musicxml` → `_swap_in` (as a correction: all-or-nothing, the old file and pins on the undo stack, redo cleared, `revision` + 1) with no pins; the notice; `seen` = the time read before converting |
 | Undo | | Ctrl+Z / **Undo** restores the music and pins from before the load, like any correction |
-| Click **Done** | HTTP thread | `end_external_edit`: `state = "idle"`, the file is forgotten (the folder stays until `close()`); MuseScore is not touched |
+| Click **Done** (or **Done without loading**) | HTTP thread | `end_external_edit`: `state = "idle"`, the file is forgotten (the folder stays until `close()`); MuseScore is not touched; a save not yet loaded gives the notice `Changes saved in MuseScore were not loaded.` |
 
-Opening another piece ends the hand-off (`_load_music` → `_end_external`). `close()` kills
+While the state is not `idle`, `edit`, `undo` and `redo` are refused (`_check_unlocked`,
+`edits.locked`), so a load can never silently replace a correction made meanwhile. Opening
+another piece (`_load_music` → `_end_external`, also a scan result) and a part change end
+the hand-off, with the "not loaded" notice when a save was waiting. `close()` kills
 running conversions but never MuseScore's window, and does not wait for it. A start, load
 or end from a second client while a conversion runs is safe: the result is used only when
 the `_External` it belongs to is still current, and a second load is refused.

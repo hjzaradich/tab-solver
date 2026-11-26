@@ -77,6 +77,10 @@ _NO_CHANGES = "No saved changes were found. In MuseScore press Ctrl+S, then try 
 _FROM_MUSESCORE = "MuseScore's result could not be read: "
 _LOADED = "Loaded your changes from MuseScore."
 _PINS_CLEARED = " Pins were cleared because the notes may have changed."
+_FEWER_PARTS = "MuseScore's file has fewer parts; showing part 1."
+_NOT_LOADED = "Changes saved in MuseScore were not loaded."
+_NOT_OPENED = "MuseScore could not be opened."
+_LOCKED = "The piece is open in MuseScore. Load your changes or click Done before correcting it here."
 _EXTERNAL_MESSAGES = {
     "idle": "",
     "starting": "Opening the piece in MuseScore…",
@@ -124,10 +128,11 @@ class _Loaded:
 
 @dataclass(frozen=True)
 class _Snapshot:
-    """The open piece as it was before a correction (or an undo): its file and its pins."""
+    """The open piece as it was before a correction (or an undo): its file, pins and part."""
 
     source: bytes
     pins: Pins
+    part: int  # a MuseScore load may have to show another part (see _swap_in)
 
 
 @dataclass
@@ -136,7 +141,7 @@ class _External:
 
     mscz: Path                            # the file MuseScore edits, inside the work dir
     seen: int | None = None               # its modification time when written, then at each load (ns)
-    proc: subprocess.Popen | None = None  # MuseScore's window; never stopped by the app
+    pid: int | None = None                # MuseScore's window (logged); never stopped by the app
     loads: int = 0                        # numbers the back-<k>.musicxml files
     loading: bool = False                 # a load is converting; a second one is refused
 
@@ -226,9 +231,11 @@ class Session:
                 },
                 "display": {"show_notation": self._settings.show_notation},
                 "edits": {"count": len(self._undo), "can_undo": bool(self._undo),
-                          "can_redo": bool(self._redo)},
+                          "can_redo": bool(self._redo), "locked": self._ext_state != "idle",
+                          "locked_reason": _LOCKED if self._ext_state != "idle" else None},
                 "external": {
                     **self._external_status(),
+                    "starting_message": _EXTERNAL_MESSAGES["starting"],
                     "program": "MuseScore",
                     "found": find_musescore(self._settings.musescore_path) is not None,
                     "path": self._settings.musescore_path,
@@ -627,6 +634,8 @@ class Session:
 
             if self._loaded is not None and part != self._loaded.part:
                 self._clear_history()  # the pins kept for undo belong to the old part's notes
+                # A load would bring back the old part's view of the piece; end it instead.
+                self._end_external("the part changed")
             self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
             self._note_dropped_pins(dropped)
             self._save_instrument()
@@ -751,6 +760,7 @@ class Session:
             if self._loaded is None:
                 raise SessionError("Open a piece first.")
             self._check_revision(revision)
+            self._check_unlocked()
             try:
                 correction = parse_correction(data)
             except ValueError:
@@ -801,6 +811,7 @@ class Session:
         """Go back to the piece before the last correction; with nothing to undo, the view as it is."""
         with self._lock:
             self._check_revision(revision)
+            self._check_unlocked()
             if self._loaded is not None and self._undo:
                 self._restore(self._undo, self._redo)
                 log.info("undid a correction")
@@ -810,10 +821,21 @@ class Session:
         """Make the last undone correction again; with nothing to redo, the view as it is."""
         with self._lock:
             self._check_revision(revision)
+            self._check_unlocked()
             if self._loaded is not None and self._redo:
                 self._restore(self._redo, self._undo)
                 log.info("redid a correction")
             return self.view()
+
+    def _check_unlocked(self) -> None:
+        """Refuse a correction, undo or redo while MuseScore has the piece (DECISIONS M10).
+
+        WHY: a load replaces the whole piece with what MuseScore saved, which was made from
+        the piece as it was when the hand-off started; a correction made here meanwhile
+        would be silently lost.
+        """
+        if self._ext_state != "idle":
+            raise SessionError(_LOCKED)
 
     def _restore(self, take: list[_Snapshot], give: list[_Snapshot]) -> None:
         """Bring back the snapshot on top of ``take``; the current state goes onto ``give``."""
@@ -823,27 +845,36 @@ class Session:
         except OSError as e:
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"That correction could not be undone: {_reason(e)}") from e
-        self._swap_in(incoming, take[-1].pins, give, clear_redo=False)
+        self._swap_in(incoming, take[-1].pins, give, clear_redo=False, part=take[-1].part)
         take.pop()
 
     def _swap_in(self, incoming: Path, pins: Pins, history: list[_Snapshot], *, clear_redo: bool,
-                 error: str = _CORRECTION_FAILED) -> None:
+                 error: str = _CORRECTION_FAILED, part: int | None = None,
+                 first_part_fallback: bool = False) -> bool:
         """Make ``incoming`` the open piece with ``pins`` (through the stale-pin filter); the
         state it replaces goes onto ``history``. All-or-nothing: on failure nothing changes
-        and the SessionError's message is ``error`` followed by the reason."""
+        and the SessionError's message is ``error`` followed by the reason.
+
+        ``part`` (default: the current one) is the part to show. When the file has fewer
+        parts, ``first_part_fallback`` shows part 1 instead of refusing; returns True then.
+        """
         loaded = self._loaded
+        part = loaded.part if part is None else part
         source = self._work_dir / _SOURCE
+        fell_back = False
         try:
-            before = _Snapshot(source.read_bytes(), dict(self._pins))
-            # Listed again because a piece from MuseScore (or an undo past one) may name its
-            # parts differently; a correction never changes them.
+            before = _Snapshot(source.read_bytes(), dict(self._pins), loaded.part)
+            # Listed again because a piece from MuseScore (or an undo past one) may have other
+            # parts; a correction never changes them.
             parts = tuple(list_parts(incoming))
-            if loaded.part >= len(parts):
-                raise ValueError(f"This file has no part {loaded.part + 1}.")
-            reading, score = self._read(incoming, self._cfg, self._inst, loaded.part)
+            if part >= len(parts):
+                if not (first_part_fallback and parts):
+                    raise ValueError(f"This file has no part {part + 1}.")
+                part, fell_back = 0, True
+            reading, score = self._read(incoming, self._cfg, self._inst, part)
             kept = _fitting_pins(pins, score, self._inst)
             solution, ms = _timed_solve(score, self._inst, kept)
-            notation = _read_notation(reading, loaded.part, score)
+            notation = _read_notation(reading, part, score)
             os.replace(incoming, source)
         except Exception as e:
             # Defensive: the edit wrote a file the reader should always accept.
@@ -854,12 +885,13 @@ class Session:
         del history[:-_MAX_UNDO]
         if clear_redo:
             self._redo.clear()
-        self._loaded = dataclasses.replace(loaded, parts=parts, score=score, solution=solution,
+        self._loaded = dataclasses.replace(loaded, parts=parts, part=part, score=score, solution=solution,
                                            solve_ms=ms, notation=notation)
         self._pins = kept
         self._revision += 1
         self._focus_note, self._focus_only = None, False
         self._note_dropped_pins(len(pins) - len(kept))
+        return fell_back
 
     def _clear_history(self) -> None:
         self._undo.clear()
@@ -873,8 +905,10 @@ class Session:
     # noticed by the file's modification time. load_external_edit converts the .mscz back
     # (back-<k>.musicxml) and loads it exactly like a correction (_swap_in: one undo entry,
     # redo cleared), without pins, since note ids cannot be matched across an outside edit.
-    # The hand-off stays open after a load; end_external_edit, opening another piece or
-    # close() end it. Fields:
+    # The hand-off stays open after a load; end_external_edit, opening another piece, a
+    # part change or close() end it (with a notice when a save was not loaded). While it
+    # is not idle, edit/undo/redo are refused (_check_unlocked), because a load replaces
+    # the whole piece with what MuseScore saved. Fields:
     #   _ext_state       "idle" -> "starting" -> "open" -> "idle"; written under the lock.
     #   _external        the _External of the hand-off ("starting" or "open"), else None.
     #   _ext_count       numbers the musescore-<n> folders.
@@ -924,35 +958,43 @@ class Session:
             self._ext_state, self._external = "starting", ext
         try:
             self._external_convert(convert, ext.mscz)
-        except MuseScoreError as e:
+        except BaseException as e:
+            # Whatever went wrong, the state must not stay "starting": the page would poll
+            # for ever and Edit in MuseScore would do nothing.
             with self._lock:
                 if self._external is ext:
                     self._ext_state, self._external = "idle", None
-            raise _wrapped(str(e)) from e
+            if isinstance(e, MuseScoreError):
+                raise _wrapped(str(e)) from e
+            if isinstance(e, Exception):
+                raise _wrapped(_NOT_OPENED) from e
+            raise
         with self._lock:
             self._check_open()
             if self._external is not ext:  # ended while converting: nothing to open
                 return self.view()
             try:
                 ext.seen = _mtime(ext.mscz)
-                ext.proc = musescore.launch(window)
-            except MuseScoreError as e:
+                ext.pid = musescore.launch(window)
+            except Exception as e:
                 self._ext_state, self._external = "idle", None
-                raise _wrapped(str(e)) from e
+                raise _wrapped(str(e) if isinstance(e, MuseScoreError) else _NOT_OPENED) from e
             self._ext_state = "open"
             # The process id is logged so a maintainer can tell which MuseScore the app started.
-            log.info("MuseScore opened on the piece (process %d)", ext.proc.pid)
+            log.info("MuseScore opened on the piece (process %d)", ext.pid)
             return self.view()
 
     def external_status(self) -> dict:
-        """The hand-off alone, ``{"state", "changed", "message"}``, for polling; never consumes notices."""
+        """The hand-off alone, ``{"state", "changed", "message", "done_label"}``, for polling;
+        never consumes notices."""
         with self._lock:
             return self._external_status()
 
     def _external_status(self) -> dict:
         state = self._ext_state
-        return {"state": state, "changed": state == "open" and self._external_changed(),
-                "message": _EXTERNAL_MESSAGES[state]}
+        changed = state == "open" and self._external_changed()
+        return {"state": state, "changed": changed, "message": _EXTERNAL_MESSAGES[state],
+                "done_label": "Done without loading" if changed else "Done"}
 
     def _external_changed(self) -> bool:
         """True when the ``.mscz`` was saved since it was written or last loaded."""
@@ -1015,8 +1057,11 @@ class Session:
             reason = _reason(e) if isinstance(e, (ValueError, OSError)) else "the file could not be read."
             raise _wrapped(f"{_FROM_MUSESCORE}{reason}") from e
         had_pins = bool(self._pins)
-        self._swap_in(incoming, {}, self._undo, clear_redo=True, error=_FROM_MUSESCORE)
+        fell_back = self._swap_in(incoming, {}, self._undo, clear_redo=True, error=_FROM_MUSESCORE,
+                                  first_part_fallback=True)
         self._notices.append(_LOADED + (_PINS_CLEARED if had_pins else ""))
+        if fell_back:
+            self._notices.append(_FEWER_PARTS)
 
     def end_external_edit(self) -> dict:
         """End the hand-off: the app forgets the file. MuseScore itself is left alone."""
@@ -1024,9 +1069,12 @@ class Session:
             self._end_external("done")
             return self.view()
 
-    def _end_external(self, why: str) -> None:
+    def _end_external(self, why: str, *, notify: bool = True) -> None:
+        """End the hand-off, if any. With ``notify``, a save not yet loaded is not lost silently."""
         if self._ext_state == "idle":
             return
+        if notify and self._ext_state == "open" and self._external_changed():
+            self._notices.append(_NOT_LOADED)
         self._ext_state, self._external = "idle", None
         log.info("MuseScore hand-off ended (%s)", why)
 
@@ -1147,7 +1195,7 @@ class Session:
             self._closed = True
             thread, proc = self._scan_thread, self._scan_proc
             converters = list(self._ext_converters)
-            self._end_external("Tab Solver is closing")
+            self._end_external("Tab Solver is closing", notify=False)
         # Outside the lock: the scan thread may be waiting for it and must be able to finish.
         for converter in converters:
             kill_tree(converter)
