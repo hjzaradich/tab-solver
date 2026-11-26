@@ -2,8 +2,8 @@
 
 Builds the session and the local server and shows the page in a native window
 (``tabapp.desktop``), or in the default browser with ``--browser`` or when pywebview or
-its window is unavailable. ``--window-selftest OUT`` checks the real window and writes
-the result as JSON to ``OUT``.
+its window is unavailable. ``--selftest OUT`` (no window) and ``--window-selftest OUT``
+(the real window) write their result as JSON to ``OUT``; the frozen build runs both.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import urllib.request
 import os
 import sys
 import time
@@ -18,10 +19,11 @@ import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
 
+from tabapp import __version__
 from tabapp.applog import setup_logging
 from tabapp.desktop import run_desktop, webview_available, window_selftest
 from tabapp.server import AppServer, PortInUseError, make_server
-from tabapp.session import Session, SessionError
+from tabapp.session import EXPORT_FORMATS, Session, SessionError
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--browser", action="store_true", help="show the page in the web browser")
     p.add_argument("--port", type=int, default=0, help="port to listen on (default: any free one)")
     p.add_argument("--no-open", action="store_true", help="do not open the browser")
+    p.add_argument("--selftest", metavar="OUT", help="check the app without a window, write JSON to OUT")
     p.add_argument("--window-selftest", metavar="OUT", help="check the native window, write JSON to OUT")
     p.add_argument("--debug", action="store_true", help="write debug detail to the log")
     return p.parse_args(argv)
@@ -45,6 +48,8 @@ def start_app(args: argparse.Namespace) -> tuple[Session, AppServer]:
     Raises ``PortInUseError`` when ``args.port`` is taken.
     """
     setup_logging(args.debug)
+    log.info("Tab Solver %s starting (frozen=%s, python %s)", __version__,
+             bool(getattr(sys, "frozen", False)), sys.version.split()[0])
     session = Session()
     try:
         if args.file:
@@ -105,6 +110,45 @@ def _run_selftest(args: argparse.Namespace) -> int:
     return 0 if result["ok"] else 1
 
 
+def _fetch(server: AppServer, path: str) -> bytes:
+    """GET ``path`` from the running server the way the page does (token + Host header)."""
+    req = urllib.request.Request(server.url.rstrip("/") + path,
+                                 headers={"X-App-Token": server.token})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read()
+
+
+def _selftest_facts(args: argparse.Namespace) -> dict:
+    """Run the app's parts end to end without a window and return the facts."""
+    session, server = start_app(args)
+    try:
+        session.open_sample()
+        page = _fetch(server, "/")
+        state = json.loads(_fetch(server, "/api/state"))
+        for fmt in EXPORT_FORMATS:
+            session.export(fmt)
+        stats = state["score"]["stats"]
+        return {"ok": True, "version": __version__, "notes": stats["notes"],
+                "placed": stats["placed"], "flags": len(state["score"]["flags"]),
+                "page_bytes": len(page), "frozen": bool(getattr(sys, "frozen", False)),
+                "webview": webview_available()}
+    finally:
+        server.stop()
+        session.close()
+
+
+def _run_headless_selftest(args: argparse.Namespace) -> int:
+    """Write the ``--selftest`` JSON to ``args.selftest``; 0 when ok, 1 on any exception."""
+    try:
+        result = _selftest_facts(args)
+    except Exception as e:
+        log.exception("self-test failed")
+        result = {"ok": False, "error": repr(e)}
+    Path(args.selftest).write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(json.dumps(result))
+    return 0 if result["ok"] else 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the app; returns the process exit code."""
     # A windowed exe has no console, so its standard streams are None.
@@ -113,6 +157,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if sys.stderr is None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     args = parse_args(argv)
+    if args.selftest:
+        return _run_headless_selftest(args)
     if args.window_selftest:
         return _run_selftest(args)
     try:
