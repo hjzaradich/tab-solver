@@ -93,7 +93,7 @@ def test_scan_opens_result(scanning):
     assert v["scan"] == IDLE
     assert v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"],
                              "part": 0, "has_original": True, "original_kind": "pdf",
-                             "revision": 1}
+                             "revision": 1, "original_revision": 1}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["notices"] == []
     assert scanning.original_path().read_bytes() == b"%PDF-"
@@ -564,6 +564,19 @@ def test_revision_rises_with_every_loaded_document(scan, scanning, tmp_path):
     with pytest.raises(SessionError):
         scanning.open_bytes("bad.musicxml", b"nope")
     assert scanning.view()["document"]["revision"] == 4
+
+
+def test_a_correction_raises_the_revision_but_not_the_originals(scan, scanning):
+    # The page keys the scanned page's preview on original_revision, so a correction does
+    # not reload the picture the player is comparing with.
+    scan("page.png")
+    scanning.wait_for_scan(30)
+    assert scanning.view()["document"]["original_revision"] == 1
+    v = scanning.edit({"op": "key", "fifths": 1})
+    assert (v["document"]["revision"], v["document"]["original_revision"]) == (2, 1)
+    v = scanning.undo()
+    assert (v["document"]["revision"], v["document"]["original_revision"]) == (3, 1)
+    assert scanning.open_path(STUDY)["document"]["original_revision"] is None
 
 
 # --- Phone photos: the salvage pass and the quality notices ---

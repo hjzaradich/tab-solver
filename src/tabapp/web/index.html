@@ -128,6 +128,24 @@
       </label>
     </form>
     <button type="button" id="clear-pins" class="button wide" hidden></button>
+    <section id="music-panel" class="music-panel" aria-labelledby="music-heading" hidden>
+      <h2 id="music-heading" class="panel-heading">Music</h2>
+      <div class="form">
+        <label class="field">
+          <span class="field-label">Clef</span>
+          <select id="clef-select" name="clef"></select>
+        </label>
+        <label class="field">
+          <span class="field-label">Key signature</span>
+          <select id="key-select" name="key"></select>
+        </label>
+      </div>
+      <div class="history-row">
+        <button type="button" id="undo-button" class="button" aria-keyshortcuts="Control+Z">Undo</button>
+        <button type="button" id="redo-button" class="button" aria-keyshortcuts="Control+Y">Redo</button>
+        <span id="edit-count" class="edit-count muted"></span>
+      </div>
+    </section>
     <div class="panel-foot">
       <button type="button" id="scanner-button" class="link-button" aria-haspopup="dialog"
               aria-controls="scanner-dialog">Scanner…</button>
@@ -159,7 +177,7 @@
       </div>
     </div>
     <div id="tab-scroll" class="tab-scroll">
-      <div id="tab" class="tab-sheet" role="region" aria-label="Tab"></div>
+      <div id="tab" class="tab-sheet" role="region" aria-label="Tab" tabindex="-1"></div>
     </div>
   </section>
 
@@ -185,6 +203,26 @@
   </div>
   <div id="popover-flags"></div>
   <div id="popover-rows" class="popover-rows"></div>
+  <section id="fix-note" class="fix-note" aria-labelledby="fix-note-title" hidden>
+    <h3 id="fix-note-title" class="fix-title">Fix this note</h3>
+    <div class="fix-row" role="group" aria-label="Move the note">
+      <button type="button" id="fix-up" class="fix-button" aria-label="Move up one step" aria-keyshortcuts="ArrowUp">▲</button>
+      <button type="button" id="fix-down" class="fix-button" aria-label="Move down one step" aria-keyshortcuts="ArrowDown">▼</button>
+      <button type="button" id="fix-octave-up" class="fix-button" aria-label="Move up an octave" aria-keyshortcuts="Shift+ArrowUp">8va ▲</button>
+      <button type="button" id="fix-octave-down" class="fix-button" aria-label="Move down an octave" aria-keyshortcuts="Shift+ArrowDown">8va ▼</button>
+    </div>
+    <div class="fix-row" role="group" aria-label="Accidental">
+      <button type="button" id="fix-sharp" class="fix-button fix-glyph" aria-label="Sharp" aria-pressed="false" data-accidental="sharp">♯</button>
+      <button type="button" id="fix-flat" class="fix-button fix-glyph" aria-label="Flat" aria-pressed="false" data-accidental="flat">♭</button>
+      <button type="button" id="fix-natural" class="fix-button fix-glyph" aria-label="Natural" aria-pressed="false" data-accidental="natural">♮</button>
+      <button type="button" id="fix-none" class="fix-button" aria-label="No accidental" aria-pressed="false" data-accidental="">None</button>
+    </div>
+    <div class="fix-row">
+      <button type="button" id="fix-add-above" class="fix-button">Add note above</button>
+      <button type="button" id="fix-add-below" class="fix-button">Add note below</button>
+      <button type="button" id="fix-delete" class="fix-button is-danger" aria-keyshortcuts="Delete">Delete note</button>
+    </div>
+  </section>
   <div class="popover-actions">
     <button type="button" id="popover-unpin" class="button" hidden>Unpin</button>
     <button type="button" id="popover-close" class="button">Close</button>

@@ -10,7 +10,8 @@ from tabapp.resources import web_dir
 
 PAGE_FILES = ("index.html", "style.css", "api.js", "tabview.js", "notationview.js", "app.js")
 REQUIRED_IDS = ("open-button", "sample-button", "export-menu", "instrument-form", "tab", "flags",
-                "status", "scan-overlay", "note-popover", "original-panel", "notation-toggle")
+                "status", "scan-overlay", "note-popover", "original-panel", "notation-toggle",
+                "music-panel", "clef-select", "key-select", "undo-button", "redo-button", "fix-note")
 JS_FILES = ("api.js", "tabview.js", "notationview.js", "app.js")
 URL = re.compile(r"https?://[^\s\"'<>)]+")
 # Building markup from strings would let a file name or message from a user's file run as HTML.
@@ -145,7 +146,9 @@ def test_original_panel_follows_revision_and_kind():
     # Item H: the cache key and the URL come from document.revision; TIFF gets a sentence.
     app = _text("app.js")
     body = re.search(r"function renderOriginal\(v\) \{(.*?)\n\}", app, re.S).group(1)
-    assert "doc.revision" in body and "doc.name" not in body
+    # original_revision, not revision: a correction raises the revision but keeps the page.
+    assert "doc.original_revision" in body and "doc.name" not in body
+    assert "doc.revision" not in body
     assert '"unsupported"' in body and "This image type cannot be previewed here." in body
 
 
@@ -171,6 +174,52 @@ def test_notationview_is_imported_by_tabview_only():
     view = _text("notationview.js")
     for word in ("fetch(", "getElementById", "localStorage", "./api.js", "./app.js"):
         assert word not in view, word
+
+
+def _section(html: str, element_id: str) -> str:
+    """The markup of the element with ``element_id`` up to its matching closing tag (no nesting of the same tag)."""
+    tag = re.search(rf'<(\w+)\b[^>]*\bid="{element_id}"', html)
+    assert tag, element_id
+    end = html.index(f"</{tag.group(1)}>", tag.start())
+    return html[tag.start():end]
+
+
+def test_fix_this_note_controls():
+    html = _text("index.html")
+    fix = _section(html, "fix-note")
+    assert ">Fix this note<" in fix
+    labels = re.findall(r'aria-label="([^"]+)"', fix)
+    for label in ("Move up one step", "Move down one step", "Move up an octave", "Move down an octave",
+                  "Sharp", "Flat", "Natural", "No accidental"):
+        assert label in labels, label
+    for text in (">Add note above<", ">Add note below<", ">Delete note<", ">♯<", ">♭<", ">♮<", ">None<",
+                 ">8va ▲<", ">8va ▼<", ">▲<", ">▼<"):
+        assert text in fix, text
+    assert fix.count('aria-pressed="false"') == 4
+    # Inside the note popover, after the alternatives.
+    popover = html[html.index('id="note-popover"'):]
+    assert popover.index('id="popover-rows"') < popover.index('id="fix-note"') < popover.index('id="popover-close"')
+
+
+def test_music_panel_is_in_the_left_panel_under_the_instrument():
+    html = _text("index.html")
+    left = _section(html, "instrument-panel")
+    assert left.index('id="instrument-form"') < left.index('id="music-panel"')
+    music = _section(html, "music-panel")
+    assert ">Music<" in music and ">Clef<" in music and ">Key signature<" in music
+    assert ">Undo<" in music and ">Redo<" in music
+
+
+def test_page_sends_the_correction_commands():
+    app = _text("app.js")
+    assert re.search(r'post\("/api/edit",', app)
+    assert 'post("/api/undo")' in app and 'post("/api/redo")' in app
+    for op in ('op: "move"', 'op: "accidental"', 'op: "delete"', 'op: "add"', 'op: "key"', 'op: "clef"'):
+        assert op in app, op
+    # The view says which note to keep selected, and which clef and key to show.
+    for word in ("focus_note", "clef_choices", "key_choices", "clef_choice", "edits.can_undo",
+                 "edits.can_redo", "ctrlKey", "shiftKey", '"Delete"', '"ArrowUp"', '"ArrowDown"'):
+        assert word in app, word
 
 
 def test_page_sends_the_display_command():

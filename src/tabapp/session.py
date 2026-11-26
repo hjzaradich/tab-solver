@@ -90,6 +90,9 @@ class _Loaded:
     # The part as printed, for the sheet music; None when it could not be read. It depends
     # only on the file and the part, so instrument and octave changes keep it.
     notation: NotationLayout | None = None
+    # The session revision at which this document was opened. WHY: corrections raise the
+    # revision, but the scanned page stays the same, so the page keys its preview on this.
+    opened_at: int = 0
 
 
 @dataclass(frozen=True)
@@ -195,7 +198,8 @@ class Session:
         doc = self._loaded.doc
         return {"name": doc.name, "kind": doc.kind, "parts": list(self._loaded.parts),
                 "part": self._loaded.part, "has_original": doc.original is not None,
-                "original_kind": _original_kind(doc.original), "revision": self._revision}
+                "original_kind": _original_kind(doc.original), "revision": self._revision,
+                "original_revision": self._loaded.opened_at if doc.original is not None else None}
 
     def _score_view(self) -> dict | None:
         if self._loaded is None:
@@ -308,8 +312,8 @@ class Session:
             # must never crash the app or leave a half-open document.
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"{error}the file could not be read.") from e
-        self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation)
         self._revision += 1
+        self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation, self._revision)
         self._pins = pins
         self._clear_history()
         self._edit_hinted = False

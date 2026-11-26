@@ -11,8 +11,9 @@
 //     the server's message in a toast that stays until dismissed.
 //   * Text from the view (file names, messages) only ever goes into textContent.
 //
-// Sections: elements · state · commands · render · tab and popover · problems ·
-// scanning · scanner dialog · export menu · opening files · toasts · wiring · start.
+// Sections: elements · state · commands · render · tab and popover · corrections ·
+// problems · scanning · scanner dialog · export menu · opening files · toasts ·
+// instrument form · panels · wiring · start.
 
 import { bridge, exportUrl, getState, originalUrl, post, scanStatus, uploadFile } from "./api.js";
 import { findMoment, findNote, findNoteMarks, renderTab } from "./tabview.js";
@@ -53,6 +54,12 @@ const els = {
   partField: byId("part-field"),
   part: byId("part"),
   clearPins: byId("clear-pins"),
+  musicPanel: byId("music-panel"),
+  clefSelect: byId("clef-select"),
+  keySelect: byId("key-select"),
+  undoButton: byId("undo-button"),
+  redoButton: byId("redo-button"),
+  editCount: byId("edit-count"),
   scannerButton: byId("scanner-button"),
   emptyState: byId("empty-state"),
   emptyOpen: byId("empty-open"),
@@ -72,6 +79,18 @@ const els = {
   popoverRows: byId("popover-rows"),
   popoverUnpin: byId("popover-unpin"),
   popoverClose: byId("popover-close"),
+  fixNote: byId("fix-note"),
+  fixUp: byId("fix-up"),
+  fixDown: byId("fix-down"),
+  fixOctaveUp: byId("fix-octave-up"),
+  fixOctaveDown: byId("fix-octave-down"),
+  fixSharp: byId("fix-sharp"),
+  fixFlat: byId("fix-flat"),
+  fixNatural: byId("fix-natural"),
+  fixNone: byId("fix-none"),
+  fixAddAbove: byId("fix-add-above"),
+  fixAddBelow: byId("fix-add-below"),
+  fixDelete: byId("fix-delete"),
   scannerDialog: byId("scanner-dialog"),
   scannerDot: byId("scanner-dot"),
   scannerFound: byId("scanner-found"),
@@ -176,11 +195,14 @@ function setInFlight(delta) {
 // Form controls are disabled for real; buttons use aria-disabled (and their handlers
 // check isBusy()), because a disabled button would drop keyboard focus mid-command.
 const BUSY_FORM_CONTROLS = [els.preset, els.tuning, els.frets, els.capo, els.openReach,
-  els.barreReach, els.octave, els.part];
+  els.barreReach, els.octave, els.part, els.clefSelect, els.keySelect];
+const FIX_BUTTONS = [els.fixUp, els.fixDown, els.fixOctaveUp, els.fixOctaveDown, els.fixSharp, els.fixFlat,
+  els.fixNatural, els.fixNone, els.fixAddAbove, els.fixAddBelow, els.fixDelete];
+const ACCIDENTAL_BUTTONS = [els.fixSharp, els.fixFlat, els.fixNatural, els.fixNone];
 const BUSY_BUTTONS = [els.openButton, els.exportButton, els.emptyOpen, els.sampleButton,
-  els.clearPins, els.popoverUnpin];
+  els.clearPins, els.popoverUnpin, ...FIX_BUTTONS];
 
-/** Enable or disable the controls from the busy state and the view (custom tuning only). */
+/** Enable or disable the controls from the busy state and the view (custom tuning, history). */
 function syncDisabled() {
   const busy = isBusy();
   const custom = Boolean(view && view.instrument.preset === null);
@@ -190,6 +212,9 @@ function syncDisabled() {
   els.tuning.classList.toggle("is-fixed", !custom);
   const buttons = [...BUSY_BUTTONS, ...els.popoverRows.querySelectorAll("button")];
   for (const button of buttons) button.setAttribute("aria-disabled", busy ? "true" : "false");
+  const edits = view ? view.edits : null;
+  els.undoButton.setAttribute("aria-disabled", String(busy || !(edits && edits.can_undo)));
+  els.redoButton.setAttribute("aria-disabled", String(busy || !(edits && edits.can_redo)));
 }
 
 /** After a command: if disabling a control took focus away, give it back. */
@@ -224,6 +249,7 @@ function applyView(next) {
 function render(v) {
   renderHeader(v);
   renderInstrument(v);
+  renderMusic(v);
   renderMain(v);
   renderOriginal(v);
   renderProblems(v);
@@ -292,6 +318,40 @@ function fillPartOptions(parts) {
   els.part.replaceChildren(...parts.map((name, i) => new Option(name || `Part ${i + 1}`, String(i))));
 }
 
+/** The Music section: clef and key signature as the view says, undo/redo and the count. */
+function renderMusic(v) {
+  const notation = v.document && v.score ? v.score.notation : null;
+  els.musicPanel.hidden = notation === null;
+  if (notation !== null) {
+    fillChoices(els.clefSelect, notation.clef_choices.map((c) => [c.id, c.label]), notation.clef_choice);
+    fillChoices(els.keySelect, notation.key_choices.map((c) => [String(c.fifths), c.label]), String(notation.key));
+  }
+  const count = v.edits ? v.edits.count : 0;
+  els.editCount.textContent = count > 0 ? plural(count, "correction", "corrections") : "";
+  syncDisabled();
+}
+
+/**
+ * Fill a select with `choices` ([value, label]) and select `current`. When `current` is
+ * none of them (a clef the choices do not have, or none in the file), a disabled first
+ * option "As in the file" stands for it. Rebuilt only when something changed.
+ */
+function fillChoices(select, choices, current) {
+  const known = choices.some(([value]) => value === current);
+  const signature = choices.map(([value, label]) => value + ":" + label).join("|") + (known ? "" : "|other");
+  if (select.dataset.signature !== signature) {
+    select.dataset.signature = signature;
+    const options = choices.map(([value, label]) => new Option(label, value));
+    if (!known) {
+      const other = new Option("As in the file", current);
+      other.disabled = true;
+      options.unshift(other);
+    }
+    select.replaceChildren(...options);
+  }
+  select.value = current;
+}
+
 function renderMain(v) {
   const hasScore = Boolean(v.document && v.score);
   els.emptyState.hidden = hasScore;
@@ -332,8 +392,9 @@ function renderOriginal(v) {
     return;
   }
   // Rebuild only when another document was loaded, so the image or PDF does not reload on
-  // every command. The revision (not the name) tells two scans of one file name apart.
-  const key = String(doc.revision);
+  // every command (corrections included). The revision the document was opened at (not
+  // the name) tells two scans of one file name apart.
+  const key = String(doc.original_revision);
   if (key === originalKey) return;
   originalKey = key;
   if (doc.original_kind === "unsupported") {
@@ -414,12 +475,18 @@ function refreshPopover() {
     closePopover(false);
     return;
   }
-  const hadFocus = els.popover.contains(document.activeElement);
+  const active = document.activeElement;
+  const hadFocus = els.popover.contains(active);
   fillPopover();
-  if (hadFocus) {
-    const current = els.popoverRows.querySelector('[aria-current="true"]') || els.popoverClose;
-    current.focus({ preventScroll: true });
+  if (!hadFocus) return;
+  // The "Fix this note" buttons stay in place, so focus stays on the one just used (the
+  // keyboard keeps working); a rebuilt alternative row hands focus to the current spot.
+  if (active.isConnected && els.popover.contains(active) && !active.closest("[hidden]")) {
+    active.focus({ preventScroll: true });
+    return;
   }
+  const current = els.popoverRows.querySelector('[aria-current="true"]') || els.popoverClose;
+  current.focus({ preventScroll: true });
 }
 
 /** The note with `noteId` and its moment in the current view, or null. */
@@ -451,7 +518,18 @@ function fillPopover() {
   els.popoverRows.replaceChildren(...note.alternatives.map((alt) => alternativeRow(note, alt)));
   els.popoverRows.hidden = note.alternatives.length === 0;
   els.popoverUnpin.hidden = !note.pinned;
+  fillFixNote(note);
   placePopover();
+}
+
+/** "Fix this note": shown when the piece can be corrected; the printed accidental is pressed. */
+function fillFixNote(note) {
+  els.fixNote.hidden = !view.score.notation;
+  const printed = note.notation ? note.notation.accidental : null;
+  for (const button of ACCIDENTAL_BUTTONS) {
+    const value = button.dataset.accidental || null;
+    button.setAttribute("aria-pressed", String(value === printed));
+  }
 }
 
 /** One "String 2, fret 5 · +0.2" row; clicking it pins the note there. */
@@ -495,6 +573,115 @@ function placePopover() {
   if (top + p.height > window.innerHeight - margin) top = Math.max(margin, a.top - p.height - 6);
   els.popover.style.left = `${Math.round(left)}px`;
   els.popover.style.top = `${Math.round(top)}px`;
+}
+
+// ---------------------------------------------------------------- corrections
+
+/**
+ * Send one correction ({op, ...}, see POST /api/edit) through the command queue. The
+ * reply's focus_note says which note the popover follows; the server decides the rest.
+ */
+function correct(body) {
+  if (!view || !view.document || isBusy()) return;
+  runCommand(async () => followFocus(await post("/api/edit", body)));
+}
+
+/**
+ * A correction of the note whose popover is open. From a button it is refused while a
+ * command runs (the button looks disabled); from the keyboard (`queued`) it waits its
+ * turn, so quick key presses are not lost, and names the note the popover shows by then.
+ */
+function correctNote(body, queued = false) {
+  if (!popover || !view || (isBusy() && !queued)) return;
+  runCommand(async () => {
+    if (!popover) return null; // closed while waiting
+    return followFocus(await post("/api/edit", { ...body, note_id: popover.noteId }));
+  });
+}
+
+/** Undo (or redo, `which` = "redo"); queued like keyboard corrections, checked when it runs. */
+function stepHistory(which, queued = false) {
+  if (!view || (isBusy() && !queued)) return;
+  runCommand(async () => {
+    const possible = which === "undo" ? view.edits.can_undo : view.edits.can_redo;
+    if (!possible) return null;
+    return followFocus(await (which === "undo" ? post("/api/undo") : post("/api/redo")));
+  });
+}
+
+const undo = (queued) => stepHistory("undo", queued === true);
+const redo = (queued) => stepHistory("redo", queued === true);
+
+/**
+ * Before `next` is rendered: the open popover moves to the note `next.focus_note` names
+ * (ids can change when a note is added or deleted), or closes when it names none. If focus
+ * was in the closing popover, it goes to the tab, so the keyboard is not lost.
+ */
+function followFocus(next) {
+  if (!popover) return next;
+  if (typeof next.focus_note === "number") {
+    setSelected(popover.noteId, false);
+    popover.noteId = next.focus_note;
+    return next;
+  }
+  const hadFocus = els.popover.contains(document.activeElement);
+  closePopover(false);
+  if (hadFocus) els.tab.focus({ preventScroll: true });
+  return next;
+}
+
+/** True when keys typed now belong to a text box (so shortcuts must leave them alone). */
+function inTextField(element) {
+  if (!element) return false;
+  if (element.isContentEditable || element.tagName === "TEXTAREA") return true;
+  return element.tagName === "INPUT" && !["checkbox", "radio", "button", "submit", "reset"].includes(element.type);
+}
+
+/** In the open popover: ArrowUp/ArrowDown move the note a step (with Shift an octave), Delete deletes it. */
+function onPopoverKey(event) {
+  if (!popover || els.fixNote.hidden || inTextField(event.target)) return;
+  if (event.ctrlKey || event.altKey || event.metaKey) return;
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    event.preventDefault();
+    const step = event.key === "ArrowUp" ? 1 : -1;
+    correctNote({ op: "move", steps: event.shiftKey ? step * 7 : step }, true);
+  } else if (event.key === "Delete") {
+    event.preventDefault();
+    correctNote({ op: "delete" }, true);
+  }
+}
+
+/** Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo; not while typing in a text field. */
+function onHistoryKey(event) {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || inTextField(document.activeElement)) return;
+  const key = event.key.toLowerCase();
+  if (key === "z" && !event.shiftKey) {
+    event.preventDefault();
+    undo(true);
+  } else if (key === "y" || (key === "z" && event.shiftKey)) {
+    event.preventDefault();
+    redo(true);
+  }
+}
+
+function wireCorrections() {
+  const moves = [[els.fixUp, 1], [els.fixDown, -1], [els.fixOctaveUp, 7], [els.fixOctaveDown, -7]];
+  for (const [button, steps] of moves) {
+    button.addEventListener("click", () => correctNote({ op: "move", steps }));
+  }
+  for (const button of ACCIDENTAL_BUTTONS) {
+    button.addEventListener("click", () => correctNote({ op: "accidental", accidental: button.dataset.accidental || null }));
+  }
+  els.fixAddAbove.addEventListener("click", () => correctNote({ op: "add", direction: "above" }));
+  els.fixAddBelow.addEventListener("click", () => correctNote({ op: "add", direction: "below" }));
+  els.fixDelete.addEventListener("click", () => correctNote({ op: "delete" }));
+  els.popover.addEventListener("keydown", onPopoverKey);
+
+  els.clefSelect.addEventListener("change", () => correct({ op: "clef", clef: els.clefSelect.value }));
+  els.keySelect.addEventListener("change", () => correct({ op: "key", fifths: Number(els.keySelect.value) }));
+  els.undoButton.addEventListener("click", undo);
+  els.redoButton.addEventListener("click", redo);
+  document.addEventListener("keydown", onHistoryKey);
 }
 
 // ---------------------------------------------------------------- problems
@@ -991,6 +1178,7 @@ function wire() {
   NARROW.addEventListener("change", () => setDrawer(null));
 
   wireInstrumentForm();
+  wireCorrections();
 
   els.popoverClose.addEventListener("click", () => closePopover(true));
   els.popoverUnpin.addEventListener("click", () => {

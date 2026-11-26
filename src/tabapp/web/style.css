@@ -1057,6 +1057,82 @@ body.is-busy .field select:disabled {
   font-weight: 600;
 }
 
+/* "Fix this note": corrections to the written note (scanner mistakes). */
+.fix-note {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--hair);
+}
+
+.fix-title {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.fix-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.fix-button {
+  min-width: 34px;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--control);
+  color: var(--ink);
+  font-size: 12.5px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fix-button:hover { background: var(--control-hover); }
+
+/* The accidental glyphs come from fonts already on Windows (no font files are added). */
+.fix-glyph { font: 17px/1 "Segoe UI Symbol", var(--font-ui); }
+
+.fix-button[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.fix-button.is-danger { color: var(--danger); }
+
+.fix-button[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.fix-button[aria-disabled="true"]:hover { background: var(--control); }
+
+body.is-busy .fix-button[aria-disabled="true"] { transition: opacity 0.12s ease 150ms; }
+
+/* The Music section of the left panel: clef, key signature, undo and redo. */
+.music-panel {
+  margin-top: 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--hair);
+}
+
+.history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.edit-count { font-size: 12px; }
+
 .popover-actions,
 .dialog-actions {
   display: flex;
