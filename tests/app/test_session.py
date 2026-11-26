@@ -14,7 +14,7 @@ from tabapp.settings import Settings, data_dir
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
-             "display"}
+             "display", "edits", "focus_note"}
 
 @pytest.fixture
 def session():
@@ -75,6 +75,8 @@ def test_empty_session_view(session, monkeypatch):
     assert v["scanner"] == {"path": "", "found": False,
                             "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
     assert v["display"] == {"show_notation": False}
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+    assert v["focus_note"] is None
 
 
 def test_instrument_view(session):

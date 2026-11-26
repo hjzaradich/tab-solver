@@ -1,12 +1,14 @@
 """The app's state and the commands that change it: ``Session`` IS the app.
 
 A session holds the instrument, the open document (a plain-XML copy in a private
-work folder), the solved score, the part as printed (for the sheet music) and the
-player's pins. Every public method takes
+work folder), the solved score, the part as printed (for the sheet music), the
+player's pins and the history of corrections (undo and redo). Every public method takes
 one lock, computes the new state completely, and only then swaps it in, so a
 command that fails leaves everything as it was. What the page shows is built by
 ``view()``; the score part of it comes from ``viewmodel``. Scanned pages are read
-by Audiveris in a background thread (see "Scanning" below).
+by Audiveris in a background thread (see "Scanning" below). Corrections to the
+music (see "Corrections") edit the session's copy of the file with
+``tabsolver.musicxml_edit``.
 """
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from tabsolver.score import Score
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__
+from tabapp.corrections import INVALID, parse_correction
 from tabapp.instrument_config import InstrumentConfig, preset_list
 from tabapp.notation import NotationLayout, build_notation, notation_layout
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
@@ -56,6 +59,9 @@ _SCAN_CRASHED = "The scan stopped because of an unexpected problem."
 # Audiveris works best with staff lines about 20 pixels apart; below 16 it misreads
 # clefs, keys and pitches often enough that the player should be warned.
 _SMALL_INTERLINE = 16
+
+_MAX_UNDO = 50  # corrections kept for undo
+_EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
 
 
 class SessionError(Exception):
@@ -86,6 +92,14 @@ class _Loaded:
     notation: NotationLayout | None = None
 
 
+@dataclass(frozen=True)
+class _Snapshot:
+    """The open piece as it was before a correction (or an undo): its file and its pins."""
+
+    source: bytes
+    pins: Pins
+
+
 class Session:
     """The whole app state behind one lock. Every command returns the new ``view()``."""
 
@@ -114,6 +128,11 @@ class Session:
         self._notation_failed = 0  # revision whose sheet music failed to show (logged once)
         self._pins: Pins = {}
         self._notices: list[str] = []
+        # Corrections: see "Corrections". Both stacks are cleared when a document opens.
+        self._undo: list[_Snapshot] = []
+        self._redo: list[_Snapshot] = []
+        self._focus_note: int | None = None  # one-shot, like notices
+        self._edit_hinted = False            # the "turn on the sheet music" hint, once per document
         # Scan fields: see the comment at the top of "Scanning".
         self._scan_command = scan_command
         self._scan_export_command = scan_export_command
@@ -129,6 +148,7 @@ class Session:
         """Everything the page shows. Pending notices are returned once, then cleared."""
         with self._lock:
             notices, self._notices = self._notices, []
+            focus, self._focus_note = self._focus_note, None
             return {
                 "app": {"version": __version__},
                 "document": self._document_view(),
@@ -149,6 +169,9 @@ class Session:
                     "download_url": AUDIVERIS_URL,
                 },
                 "display": {"show_notation": self._settings.show_notation},
+                "edits": {"count": len(self._undo), "can_undo": bool(self._undo),
+                          "can_redo": bool(self._redo)},
+                "focus_note": focus,
             }
 
     def scan_status(self) -> dict:
@@ -288,6 +311,8 @@ class Session:
         self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation)
         self._revision += 1
         self._pins = pins
+        self._clear_history()
+        self._edit_hinted = False
         if project:
             self._cfg, self._inst = cfg, inst
             self._note_dropped_pins(len(project.pins) - len(pins))
@@ -526,6 +551,8 @@ class Session:
                                              solution=solution, solve_ms=ms, notation=notation)
             dropped = len(self._pins) - len(pins)
 
+            if self._loaded is not None and part != self._loaded.part:
+                self._clear_history()  # the pins kept for undo belong to the old part's notes
             self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
             self._note_dropped_pins(dropped)
             self._save_instrument()
@@ -616,6 +643,107 @@ class Session:
         solution, ms = _timed_solve(self._loaded.score, self._inst, pins)
         self._loaded = dataclasses.replace(self._loaded, solution=solution, solve_ms=ms)
         self._pins = pins
+
+    # --- Corrections ---
+    #
+    # A correction edits the session's copy of the file (source.musicxml) with
+    # tabsolver.musicxml_edit, all-or-nothing: the edited file is written to
+    # incoming.musicxml, read, its pins carried over through the edit's id map and
+    # solved; only then does it replace source.musicxml. The state before it (file text
+    # and pins) goes on the undo stack. Undo and redo swap such snapshots the same way.
+
+    def edit(self, data: Mapping[str, object]) -> dict:
+        """Make one correction (``{"op": ...}``, see ``tabapp.corrections``) and re-solve."""
+        with self._lock:
+            if self._loaded is None:
+                raise SessionError("Open a piece first.")
+            try:
+                correction = parse_correction(data)
+            except ValueError:
+                raise SessionError(INVALID) from None
+            if self._loaded.notation is None:
+                raise SessionError("This piece cannot be corrected here.")
+            if correction.note_id is not None and not _has_note(self._loaded.score, correction.note_id):
+                raise SessionError("That note is not in this piece.")
+            source, incoming = self._work_dir / _SOURCE, self._work_dir / _INCOMING
+            try:
+                result = correction.apply(source, incoming, self._loaded.part)
+            except ValueError as e:
+                # The edit's refusals are sentences for the player ("That chord already has
+                # this note."), not failures: no traceback.
+                incoming.unlink(missing_ok=True)
+                raise SessionError(str(e)) from None
+            except OSError as e:
+                incoming.unlink(missing_ok=True)
+                raise _wrapped(f"That correction could not be made: {_reason(e)}") from e
+            pins = {result.id_map[nid]: spot for nid, spot in self._pins.items()
+                    if result.id_map.get(nid) is not None}  # a deleted note's pin goes quietly
+            self._swap_in(incoming, pins, self._undo, clear_redo=True)
+            self._focus_note = correction.focus(result)
+            if not self._settings.show_notation and not self._edit_hinted:
+                self._edit_hinted = True
+                self._notices.append(_EDIT_HINT)
+            log.info("corrected: %s", correction.description)
+            return self.view()
+
+    def undo(self) -> dict:
+        """Go back to the piece before the last correction; with nothing to undo, the view as it is."""
+        with self._lock:
+            if self._loaded is not None and self._undo:
+                self._restore(self._undo, self._redo)
+                log.info("undid a correction")
+            return self.view()
+
+    def redo(self) -> dict:
+        """Make the last undone correction again; with nothing to redo, the view as it is."""
+        with self._lock:
+            if self._loaded is not None and self._redo:
+                self._restore(self._redo, self._undo)
+                log.info("redid a correction")
+            return self.view()
+
+    def _restore(self, take: list[_Snapshot], give: list[_Snapshot]) -> None:
+        """Bring back the snapshot on top of ``take``; the current state goes onto ``give``."""
+        incoming = self._work_dir / _INCOMING
+        try:
+            incoming.write_bytes(take[-1].source)
+        except OSError as e:
+            incoming.unlink(missing_ok=True)
+            raise _wrapped(f"That correction could not be undone: {_reason(e)}") from e
+        self._swap_in(incoming, take[-1].pins, give, clear_redo=False)
+        take.pop()
+
+    def _swap_in(self, incoming: Path, pins: Pins, history: list[_Snapshot], *, clear_redo: bool) -> None:
+        """Make ``incoming`` the open piece with ``pins`` (through the stale-pin filter); the
+        state it replaces goes onto ``history``. All-or-nothing: on failure nothing changes."""
+        loaded = self._loaded
+        source = self._work_dir / _SOURCE
+        try:
+            before = _Snapshot(source.read_bytes(), dict(self._pins))
+            reading, score = self._read(incoming, self._cfg, self._inst, loaded.part)
+            kept = _fitting_pins(pins, score, self._inst)
+            solution, ms = _timed_solve(score, self._inst, kept)
+            notation = _read_notation(reading, loaded.part, score)
+            os.replace(incoming, source)
+        except Exception as e:
+            # Defensive: the edit wrote a file the reader should always accept.
+            incoming.unlink(missing_ok=True)
+            reason = _reason(e) if isinstance(e, (ValueError, OSError)) else "the file could not be read."
+            raise _wrapped(f"That correction could not be made: {reason}") from e
+        history.append(before)
+        del history[:-_MAX_UNDO]
+        if clear_redo:
+            self._redo.clear()
+        self._loaded = dataclasses.replace(loaded, score=score, solution=solution, solve_ms=ms,
+                                           notation=notation)
+        self._pins = kept
+        self._revision += 1
+        self._focus_note = None
+        self._note_dropped_pins(len(pins) - len(kept))
+
+    def _clear_history(self) -> None:
+        self._undo.clear()
+        self._redo.clear()
 
     # --- Exporting ---
 
@@ -764,6 +892,14 @@ def _check_pin_input(*values: object) -> None:
     """Pin arguments must be real ints: True == 1 and 1.0 == 1 would otherwise pick a note."""
     if not all(type(v) is int for v in values):
         raise SessionError("That note cannot be pinned there.")
+
+
+def _has_note(score: Score, note_id: int) -> bool:
+    try:
+        score.by_id(note_id)
+    except KeyError:
+        return False
+    return True
 
 
 def _fitting_pins(pins: Pins, score: Score, inst: Instrument) -> Pins:

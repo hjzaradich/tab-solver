@@ -284,6 +284,11 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `scanner` | object | Where Audiveris is |
 | `display` | object | How the piece is shown (the player's choice, saved in `settings.json`) |
 | `display.show_notation` | bool | Draw the sheet music above the tab (the **Show sheet music** switch). Default `false` |
+| `edits` | object | The history of corrections to the open piece (see [POST /api/edit](#post-apiedit)); cleared when a document opens or the part changes |
+| `edits.count` | int | Corrections that can be undone (the undo history holds at most 50) |
+| `edits.can_undo` | bool | **Undo** is possible |
+| `edits.can_redo` | bool | **Redo** is possible (an undone correction, until a new correction is made) |
+| `focus_note` | int or null | One-shot, like `notices`: after a correction, the note the page keeps selected (its popover re-anchors to it): the same note after a move or an accidental change (its new id), the new note after an add; `null` after a delete, a key or clef change, undo and redo, and in every other view |
 
 ### document
 
@@ -357,6 +362,14 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.notation.key_positions` | object | Where a key signature's accidentals go on this clef |
 | `score.notation.key_positions.sharps` | list of int | Staff positions of the sharps in order F C G D A E B (treble: `[8, 5, 9, 6, 3, 7, 4]`) |
 | `score.notation.key_positions.flats` | list of int | Staff positions of the flats in order B E A D G C F (treble: `[4, 7, 3, 6, 2, 5, 1]`) |
+| `score.notation.key` | int | The key signature at the start of the piece, in fifths (what the **Key signature** select shows) |
+| `score.notation.key_choices` | list | The key signatures the player can choose, from 7 flats (`-7`) to 7 sharps (`7`) |
+| `score.notation.key_choices[].fifths` | int | `-7` … `7` (the value sent as `fifths`) |
+| `score.notation.key_choices[].label` | string | e.g. `No sharps or flats (C major / A minor)`, `1 sharp (G major / E minor)`, `3 sharps (A major / F♯ minor)`, `2 flats (B♭ major / G minor)` |
+| `score.notation.clef_choice` | string | `"treble"`, `"treble8"`, `"bass"`, or `"other"` for any other clef and when the file has none (the select then shows a disabled `As in the file`) |
+| `score.notation.clef_choices` | list | The clefs the player can choose |
+| `score.notation.clef_choices[].id` | string | `"treble"`, `"treble8"` or `"bass"` (the value sent as `clef`) |
+| `score.notation.clef_choices[].label` | string | `Treble`, `Treble, sounding an octave lower (guitar)`, `Bass` |
 
 #### score.moments[]
 

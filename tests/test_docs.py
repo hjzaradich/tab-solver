@@ -187,7 +187,7 @@ def test_tabapp_option_table_matches_parse_args(real_options):
 
 
 _VIEW_ROOTS = ("app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
-               "display")
+               "display", "edits", "focus_note")
 # First cell of a table row: a backticked key such as `score.moments[].notes[].id`.
 _ROW_KEY = re.compile(r"^\| `([a-z_]+(?:\[\])?(?:\.[a-z_]+(?:\[\])?)*)` \|", re.M)
 

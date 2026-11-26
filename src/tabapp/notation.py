@@ -14,6 +14,9 @@ continuation and signature belongs to, the "extra" columns where only a rest or 
 continuation begins, and the order of all columns. ``viewmodel.build_score_view`` then
 only joins the layout with the solver's placements.
 
+The layout's ``notation`` dict also carries what the correction controls offer (the key
+at the start, ``KEY_CHOICES`` with their labels, which of ``CLEF_CHOICES`` the clef is).
+
 The rules of key signatures, staff positions and derived accidentals live in
 ``tabsolver.written`` (shared with the corrector, ``tabsolver.musicxml_edit``).
 
@@ -33,8 +36,19 @@ from tabsolver.render import format_beat
 from tabsolver.score import Score, moments
 from tabsolver.written import TREBLE as _TREBLE, Clef, printed_accidentals, staff_position, usable_clef
 
-__all__ = ["NotationData", "NotationLayout", "build_notation", "clef_view", "key_positions",
-           "notation_layout", "staff_position"]
+__all__ = ["CLEFS", "CLEF_CHOICES", "KEY_CHOICES", "NotationData", "NotationLayout", "build_notation",
+           "clef_choice", "clef_view", "key_label", "key_positions", "notation_layout", "staff_position"]
+
+# The clefs a player can choose when correcting a piece: id -> (sign, line, octave_change).
+CLEFS: dict[str, Clef] = {"treble": ("G", 2, 0), "treble8": ("G", 2, -1), "bass": ("F", 4, 0)}
+CLEF_CHOICES = ({"id": "treble", "label": "Treble"},
+                {"id": "treble8", "label": "Treble, sounding an octave lower (guitar)"},
+                {"id": "bass", "label": "Bass"})
+# Major and minor key of each key signature, by fifths (-7..7).
+_KEY_NAMES = {-7: ("C♭", "A♭"), -6: ("G♭", "E♭"), -5: ("D♭", "B♭"), -4: ("A♭", "F"),
+              -3: ("E♭", "C"), -2: ("B♭", "G"), -1: ("F", "D"), 0: ("C", "A"), 1: ("G", "E"),
+              2: ("D", "B"), 3: ("A", "F♯"), 4: ("E", "C♯"), 5: ("B", "G♯"), 6: ("F♯", "D♯"),
+              7: ("C♯", "A♯")}
 
 _ASSUMED_LABEL = "No clef in the file; treble clef assumed"
 # Clefs that say nothing about pitch on a five-line staff: drawn as a treble clef, named.
@@ -123,6 +137,29 @@ def clef_view(measures: Sequence[WrittenMeasure]) -> dict:
         label += ", sounding an octave higher" if change == 1 else f", sounding {change} octaves higher"
     return {"sign": sign, "line": line, "octave_change": change, "assumed": False, "label": label,
             "ottava": max(-1, min(1, change))}
+
+
+def key_label(fifths: int) -> str:
+    """Words for a key signature: ``3 sharps (A major / F♯ minor)``."""
+    major, minor = _KEY_NAMES[fifths]
+    if fifths == 0:
+        count = "No sharps or flats"
+    else:
+        n = abs(fifths)
+        count = f"{n} {'sharp' if fifths > 0 else 'flat'}{'s' if n > 1 else ''}"
+    return f"{count} ({major} major / {minor} minor)"
+
+
+KEY_CHOICES = tuple({"fifths": f, "label": key_label(f)} for f in range(-7, 8))
+
+
+def clef_choice(clef: dict) -> str:
+    """Which of ``CLEF_CHOICES`` the drawn clef (``clef_view``) is, or ``"other"``; a clef the
+    file does not have (assumed) is "other" too, so choosing one writes it into the file."""
+    if clef["assumed"]:
+        return "other"
+    drawn = (clef["sign"], clef["line"], clef["octave_change"])
+    return next((name for name, c in CLEFS.items() if c == drawn), "other")
 
 
 def key_positions(clef: Clef) -> dict:
@@ -335,7 +372,13 @@ def notation_layout(score: Score, data: NotationData) -> NotationLayout:
     ordered = sorted(columns + list(extras_at.values()), key=lambda c: c[0])
     _mark_signatures(ordered, data.measures)
     return NotationLayout(
-        notation={"clef": dict(data.clef), "key_positions": {k: list(v) for k, v in data.key_positions.items()}},
+        notation={"clef": dict(data.clef),
+                  "key_positions": {k: list(v) for k, v in data.key_positions.items()},
+                  # What the correction controls show: the key at the start, the clef choice.
+                  "key": data.measures[0]["key"] if data.measures else 0,
+                  "key_choices": [dict(c) for c in KEY_CHOICES],
+                  "clef_choice": clef_choice(data.clef),
+                  "clef_choices": [dict(c) for c in CLEF_CHOICES]},
         columns=tuple((c[1], c[3]) for c in ordered),
         notes={nid: {k: h[k] for k in NOTE_KEYS} for nid, h in starting.items()},
         moment_ids=tuple(m.starting for m in all_moments))

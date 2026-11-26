@@ -1,0 +1,383 @@
+"""``Session.edit`` / ``undo`` / ``redo``: corrections to the open piece, with history."""
+
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from helpers import TWO_PART_SCORE, xml_note
+
+from tabapp.session import Session, SessionError
+
+STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
+# Study note ids: 0 E5, 1 G5, 2 A5, 3 G5, 4 F3 | 5-9 the chord C4 E4 G4 C5 E5, 10 C5 (tied
+# into bar 3) | 12 D5 grace, 13 E5 | 14 B5, 15 F3. Guitar music sounds an octave lower.
+
+
+@pytest.fixture
+def session():
+    s = Session()
+    s.open_path(STUDY)
+    yield s
+    s.close()
+
+
+def note(v, note_id):
+    for m in v["score"]["moments"]:
+        for x in m["notes"]:
+            if x["id"] == note_id:
+                return x
+    return None
+
+
+def names(v):
+    return {x["id"]: x["name"] for m in v["score"]["moments"] for x in m["notes"]}
+
+
+def state(v):
+    """A view without what an undo is allowed to change: timing, revision, history, notices."""
+    v = json.loads(json.dumps(v))
+    for key in ("notices", "edits", "focus_note"):
+        v.pop(key)
+    v["document"].pop("revision")
+    v["score"]["stats"].pop("solve_ms")
+    return v
+
+
+def source(s):
+    return (s._work_dir / "source.musicxml").read_bytes()
+
+
+def spare_spot(v, note_id):
+    """A spot the note could take that is not the current one."""
+    return next((a["string"], a["fret"]) for a in note(v, note_id)["alternatives"] if not a["current"])
+
+
+# --- each correction ---
+
+def test_key(session):
+    v = session.edit({"op": "key", "fifths": 3})
+    assert v["score"]["notation"]["key"] == 3
+    assert names(v)[1] == "G#4" and names(v)[5] == "C#3"
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False}
+    assert v["focus_note"] is None
+    assert v["document"]["revision"] == 2
+
+
+def test_clef(session):
+    v = session.edit({"op": "clef", "clef": "treble8"})
+    assert v["score"]["notation"]["clef_choice"] == "treble8"
+    # Positions stay, so the written notes drop an octave; with Octave on Auto a treble-8 clef
+    # means "sounds as written", so the guitar plays the same notes as before.
+    assert names(v)[0] == "E4"
+    assert note(v, 0)["notation"]["position"] == 7
+    v = session.edit({"op": "clef", "clef": "bass"})
+    assert v["score"]["notation"]["clef_choice"] == "bass"
+    assert v["score"]["notation"]["clef"]["label"] == "Bass clef"
+    assert note(v, 0)["notation"]["position"] == 7
+
+
+def test_clef_with_octave_as_written_moves_the_tab_an_octave(session):
+    v = session.set_instrument({"octave_shift": 0})
+    assert names(v)[0] == "E5"
+    v = session.edit({"op": "clef", "clef": "treble8"})
+    assert names(v)[0] == "E4"
+
+
+def test_move(session):
+    v = session.edit({"op": "move", "note_id": 0, "steps": 1})
+    assert names(v)[0] == "F4" and note(v, 0)["notation"]["position"] == 8
+    assert v["focus_note"] == 0
+    v = session.edit({"op": "move", "note_id": 0, "steps": -7})
+    assert names(v)[0] == "F3"
+    v = session.edit({"op": "move", "note_id": 10, "steps": 7})
+    assert names(v)[10] == "C5" and note(v, 10)["duration"] == 3.0
+
+
+def test_accidental(session):
+    v = session.edit({"op": "accidental", "note_id": 1, "accidental": "sharp"})
+    assert names(v)[1] == "G#4" and note(v, 1)["notation"]["accidental"] == "sharp"
+    assert v["focus_note"] == 1
+    v = session.edit({"op": "accidental", "note_id": 1, "accidental": None})
+    assert names(v)[1] == "G4" and note(v, 1)["notation"]["accidental"] is None
+
+
+def test_delete_the_grace_note_and_undo(session):
+    v = session.edit({"op": "delete", "note_id": 12})
+    assert v["score"]["stats"]["notes"] == 14 and v["focus_note"] is None
+    v = session.undo()
+    assert v["score"]["stats"]["notes"] == 15 and v["focus_note"] is None
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+
+
+def test_delete_a_lone_note_leaves_a_rest(session):
+    v = session.edit({"op": "delete", "note_id": 2})
+    assert v["score"]["stats"]["notes"] == 14 and note(v, 2)["name"] == "G4"  # the old 3
+    assert any(r["kind"] == "quarter" for m in v["score"]["moments"] for r in m["rests"])
+
+
+def test_add(session):
+    v = session.edit({"op": "add", "note_id": 0, "direction": "above"})
+    assert v["focus_note"] == 1 and names(v)[1] == "G4" and names(v)[2] == "G4"
+    assert v["score"]["stats"]["notes"] == 16
+    v = session.edit({"op": "add", "note_id": 0, "direction": "below"})
+    assert v["focus_note"] == 1 and names(v)[1] == "C4"
+
+
+def test_engine_refusals_are_shown_as_they_are(session):
+    with pytest.raises(SessionError, match="^A note cannot be added to a grace note.$"):
+        session.edit({"op": "add", "note_id": 12, "direction": "above"})
+    with pytest.raises(SessionError, match="^That chord already has this note.$"):
+        session.edit({"op": "add", "note_id": 5, "direction": "above"})
+
+
+# --- refusals ---
+
+def test_no_document():
+    s = Session()
+    try:
+        with pytest.raises(SessionError, match="^Open a piece first.$"):
+            s.edit({"op": "key", "fifths": 1})
+        assert s.undo()["document"] is None
+        v = s.redo()
+        assert v["document"] is None and v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+        assert v["focus_note"] is None
+    finally:
+        s.close()
+
+
+@pytest.mark.parametrize("data", [
+    [], "key", {}, {"op": "x"}, {"op": "key"}, {"op": "key", "fifths": 8}, {"op": "key", "fifths": "3"},
+    {"op": "key", "fifths": True}, {"op": "key", "fifths": 1.0}, {"op": "clef", "clef": "alto"},
+    {"op": "clef"}, {"op": "move", "note_id": 0, "steps": 2}, {"op": "move", "note_id": "0", "steps": 1},
+    {"op": "move", "note_id": 0}, {"op": "accidental", "note_id": 0},
+    {"op": "accidental", "note_id": 0, "accidental": "double-sharp"},
+    {"op": "add", "note_id": 0, "direction": "up"}, {"op": "delete", "note_id": 0, "extra": 1},
+    {"op": "delete", "note_id": True},
+])
+def test_malformed_corrections(session, data):
+    before = source(session)
+    with pytest.raises(SessionError, match="^That correction is not valid.$"):
+        session.edit(data)
+    assert source(session) == before and session.view()["edits"]["count"] == 0
+
+
+@pytest.mark.parametrize("note_id", [99, -1, 11])
+def test_unknown_note(session, note_id):
+    with pytest.raises(SessionError, match="^That note is not in this piece.$"):
+        session.edit({"op": "delete", "note_id": note_id})
+
+
+def test_a_piece_without_notation_cannot_be_corrected(monkeypatch):
+    monkeypatch.setattr("tabapp.session._read_notation", lambda reading, part, score: None)
+    s = Session()
+    try:
+        s.open_path(STUDY)
+        with pytest.raises(SessionError, match="^This piece cannot be corrected here.$"):
+            s.edit({"op": "key", "fifths": 1})
+    finally:
+        s.close()
+
+
+# --- all or nothing ---
+
+def test_a_refused_correction_changes_nothing(session):
+    session.pin(13, *spare_spot(session.view(), 13))
+    before_view, before_source = state(session.view()), source(session)
+    with pytest.raises(SessionError):
+        session.edit({"op": "add", "note_id": 12, "direction": "above"})
+    assert state(session.view()) == before_view and source(session) == before_source
+    assert not (session._work_dir / "incoming.musicxml").exists()
+
+
+def test_a_failing_solve_changes_nothing(session, monkeypatch, caplog):
+    session.pin(13, *spare_spot(session.view(), 13))
+    before_view, before_source = state(session.view()), source(session)
+
+    def broken(*args):
+        raise ValueError("solver broke")
+    monkeypatch.setattr("tabapp.session._timed_solve", broken)
+    with pytest.raises(SessionError, match="^That correction could not be made"):
+        session.edit({"op": "move", "note_id": 0, "steps": 1})
+    monkeypatch.undo()
+    v = session.view()
+    assert state(v) == before_view and source(session) == before_source
+    assert v["edits"]["count"] == 0
+    assert not (session._work_dir / "incoming.musicxml").exists()
+
+
+# --- pins ---
+
+def test_pins_follow_their_notes(session):
+    spot = spare_spot(session.view(), 13)
+    session.pin(13, *spot)
+    v = session.edit({"op": "delete", "note_id": 12})
+    assert v["pins"] == {"12": list(spot)} and note(v, 12)["pinned"]
+    v = session.edit({"op": "add", "note_id": 0, "direction": "above"})
+    assert v["pins"] == {"13": list(spot)}
+    assert v["notices"] == []
+
+
+def test_the_pin_of_a_deleted_note_goes_quietly(session):
+    session.pin(13, *spare_spot(session.view(), 13))
+    v = session.edit({"op": "delete", "note_id": 13})
+    assert v["pins"] == {}
+    assert "Removed 1 pin that no longer fits." not in v["notices"]
+
+
+def test_the_pin_of_a_moved_note_no_longer_fits(session):
+    session.pin(13, *spare_spot(session.view(), 13))
+    v = session.edit({"op": "move", "note_id": 13, "steps": 1})
+    assert v["pins"] == {} and "Removed 1 pin that no longer fits." in v["notices"]
+
+
+# --- history ---
+
+def test_undo_and_redo_restore_exactly(session):
+    session.pin(13, *spare_spot(session.view(), 13))
+    start, start_source = state(session.view()), source(session)
+    edits = [{"op": "key", "fifths": -2}, {"op": "move", "note_id": 0, "steps": 1},
+             {"op": "accidental", "note_id": 1, "accidental": "flat"}, {"op": "delete", "note_id": 12},
+             {"op": "add", "note_id": 13, "direction": "below"}, {"op": "clef", "clef": "bass"}]
+    after = []
+    for data in edits:
+        session.edit(data)
+        after.append((state(session.view()), source(session)))
+    for i in range(len(edits) - 1, -1, -1):
+        v = session.undo()
+        expected = (start, start_source) if i == 0 else after[i - 1]
+        assert (state(v), source(session)) == expected, i
+    assert session.view()["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    for i in range(len(edits)):
+        v = session.redo()
+        assert (state(v), source(session)) == after[i], i
+    assert v["edits"] == {"count": len(edits), "can_undo": True, "can_redo": False}
+
+
+def test_nothing_to_undo_or_redo_returns_the_view_unchanged(session):
+    before = state(session.view())
+    assert state(session.undo()) == before and state(session.redo()) == before
+    assert session.view()["document"]["revision"] == 1
+
+
+def test_a_new_correction_clears_redo(session):
+    session.edit({"op": "key", "fifths": 1})
+    session.undo()
+    v = session.edit({"op": "key", "fifths": 2})
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False}
+
+
+def test_history_holds_at_most_50(session):
+    for i in range(51):
+        v = session.edit({"op": "key", "fifths": i % 2})
+    assert v["edits"]["count"] == 50
+    for _ in range(50):
+        v = session.undo()
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    assert v["score"]["notation"]["key"] == 0  # the first correction (to 0) is out of reach
+
+
+def test_opening_clears_history(session):
+    session.edit({"op": "key", "fifths": 1})
+    session.undo()
+    session.edit({"op": "key", "fifths": 1})
+    v = session.open_path(STUDY)
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+
+
+def test_changing_part_clears_history(session, tmp_path):
+    p = tmp_path / "duet.musicxml"
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("E", 5), p2=xml_note("E", 3)), encoding="utf-8")
+    session.open_path(p)
+    session.edit({"op": "move", "note_id": 0, "steps": 1})
+    v = session.set_instrument({"part": 1})
+    assert v["edits"]["count"] == 0
+    assert session.set_instrument({"capo": 1})["edits"]["count"] == 0
+
+
+def test_instrument_change_keeps_history(session):
+    session.edit({"op": "key", "fifths": 1})
+    assert session.set_instrument({"capo": 2})["edits"]["count"] == 1
+    v = session.undo()
+    assert v["instrument"]["capo"] == 2 and v["score"]["notation"]["key"] == 0
+
+
+# --- what the page is told ---
+
+def test_focus_note_is_one_shot(session):
+    assert session.view()["focus_note"] is None
+    assert session.edit({"op": "move", "note_id": 13, "steps": -1})["focus_note"] == 13
+    assert session.view()["focus_note"] is None
+    assert session.edit({"op": "delete", "note_id": 0})["focus_note"] is None
+    assert session.edit({"op": "move", "note_id": 12, "steps": 1})["focus_note"] == 12
+    assert session.undo()["focus_note"] is None
+    assert session.redo()["focus_note"] is None
+
+
+def test_hint_when_the_sheet_music_is_hidden_once_per_document(session):
+    hint = 'Turn on "Show sheet music" to see what you are correcting.'
+    assert hint in session.edit({"op": "key", "fifths": 1})["notices"]
+    assert hint not in session.edit({"op": "key", "fifths": 2})["notices"]
+    session.open_path(STUDY)
+    assert hint in session.edit({"op": "key", "fifths": 1})["notices"]
+    session.open_path(STUDY)
+    session.set_display({"show_notation": True})
+    assert hint not in session.edit({"op": "key", "fifths": 1})["notices"]
+
+
+def test_notation_choices(session):
+    notation = session.view()["score"]["notation"]
+    assert notation["key"] == 0 and notation["clef_choice"] == "treble"
+    assert notation["clef_choices"] == [
+        {"id": "treble", "label": "Treble"},
+        {"id": "treble8", "label": "Treble, sounding an octave lower (guitar)"},
+        {"id": "bass", "label": "Bass"}]
+    labels = {c["fifths"]: c["label"] for c in notation["key_choices"]}
+    assert [c["fifths"] for c in notation["key_choices"]] == list(range(-7, 8))
+    assert labels[0] == "No sharps or flats (C major / A minor)"
+    assert labels[1] == "1 sharp (G major / E minor)"
+    assert labels[3] == "3 sharps (A major / F♯ minor)"
+    assert labels[-2] == "2 flats (B♭ major / G minor)"
+    assert labels[-7] == "7 flats (C♭ major / A♭ minor)"
+    assert labels[7] == "7 sharps (C♯ major / A♯ minor)"
+
+
+def test_clef_choice_is_other_for_any_other_clef(tmp_path):
+    p = tmp_path / "alto.musicxml"
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("C", 4), p2="").replace(
+        "<sign>G</sign><line>2</line>", "<sign>C</sign><line>3</line>", 1), encoding="utf-8")
+    none = tmp_path / "none.musicxml"
+    none.write_text(TWO_PART_SCORE.format(p1=xml_note("C", 4), p2="").replace(
+        "<clef><sign>G</sign><line>2</line></clef>", "", 1), encoding="utf-8")
+    s = Session()
+    try:
+        assert s.open_path(p)["score"]["notation"]["clef_choice"] == "other"
+        assert s.open_path(none)["score"]["notation"]["clef_choice"] == "other"
+        v = s.edit({"op": "clef", "clef": "treble"})
+        assert v["score"]["notation"]["clef_choice"] == "treble"
+    finally:
+        s.close()
+
+
+def test_each_correction_is_logged(session, caplog):
+    with caplog.at_level(logging.INFO, logger="tabapp"):
+        session.edit({"op": "move", "note_id": 12, "steps": 1})
+        session.edit({"op": "key", "fifths": -1})
+        session.undo()
+        session.redo()
+    lines = [r.getMessage() for r in caplog.records]
+    assert "corrected: move note 12 by 1" in lines and "corrected: key -1" in lines
+    assert "undid a correction" in lines and "redid a correction" in lines
+
+
+def test_project_keeps_the_corrections(session, tmp_path):
+    session.edit({"op": "accidental", "note_id": 1, "accidental": "sharp"})
+    name, data = session.export("project")
+    p = tmp_path / name
+    p.write_bytes(data)
+    other = Session()
+    try:
+        v = other.open_path(p)
+        assert names(v)[1] == "G#4" and v["edits"]["count"] == 0
+    finally:
+        other.close()
