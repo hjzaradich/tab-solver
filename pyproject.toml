@@ -29,5 +29,8 @@ tabapp = ["web/*", "samples/*"]
 [tool.pytest.ini_options]
 pythonpath = ["src", "tests"]
 testpaths = ["tests"]
-markers = ["realscan: runs the real Audiveris program (slow, opt-in)"]
-addopts = "-m 'not realscan'"
+markers = [
+    "realscan: runs the real Audiveris program (slow, opt-in)",
+    "realmusescore: runs the real MuseScore converter (slow, opt-in)",
+]
+addopts = "-m 'not realscan and not realmusescore'"
