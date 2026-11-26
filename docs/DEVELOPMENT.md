@@ -388,7 +388,7 @@ end with a full stop.
 
    and for bar 4, beat 3, `with the held notes: []` (the low F still ringing and the B
    cannot be held together, hence the "F would have to be let go to play B" flag),
-   followed by the B's own shapes, cheapest last here:
+   followed by the B's own shapes, in `shapes_for` order (not sorted by cost):
    `0.4 Shape(placements=(Placement(note_id=14, string=1, fret=7, finger=4),), position=4, barre=False)`.
 
 3. Wrong octave (everything high or flagged out of range)? Compare with `--octave-shift`;

@@ -91,7 +91,7 @@ The **Instrument** panel (left):
 | Tuning | For Custom tuning: note names from the lowest string to the highest, e.g. `D2 A2 D3 G3 A3 D4` |
 | Frets | Highest fret on your neck |
 | Capo | Capo fret (0 = none). Tab numbers are then counted from the capo |
-| Reach, no barre / Reach, with barre | How far your hand stretches (below) |
+| Reach, open hand / Reach, with barre | How far your hand stretches (below) |
 | Octave | Auto, or move the written notes up or down (up to 3 octaves). Guitar and bass music is written an octave above where it sounds; Auto handles that, for Custom tuning too. Use this if everything comes out too high or out of range |
 | Part | Which part of the file to show (only when there are several) |
 
@@ -100,7 +100,7 @@ Every change is applied at once and remembered for next time.
 **Measuring your two reach numbers** (they describe your hand, not the instrument):
 
 1. Put your index finger on fret 1, normally (no barre). Stretch your little finger along
-   the same string as far as is comfortable. The fret under it is **Reach, no barre**
+   the same string as far as is comfortable. The fret under it is **Reach, open hand**
    (default 5 on guitar, 4 on bass).
 2. Do the same with the index finger flat across all strings, as in an F barre chord. That
    fret is **Reach, with barre** (default 4 on guitar, 3 on bass).
@@ -228,7 +228,7 @@ tab-solver INPUT [-o OUTPUT] [--instrument NAME] [--tuning "E2 A2 D3 G3 B3 E4"]
 
 Presets:
 
-| Name | Tuning (lowest string first) | Frets | Reach, no barre | Reach, barre |
+| Name | Tuning (lowest string first) | Frets | Reach, open hand | Reach, barre |
 | --- | --- | --- | --- | --- |
 | `guitar` | E2 A2 D3 G3 B3 E4 | 19 | 5 | 4 |
 | `guitar-drop-d` | D2 A2 D3 G3 B3 E4 | 19 | 5 | 4 |
