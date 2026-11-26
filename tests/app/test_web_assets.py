@@ -97,3 +97,53 @@ def test_scripts_parse(name):
 def test_page_files_are_flat():
     # The server serves only plain files directly inside web_dir().
     assert not [p.name for p in web_dir().iterdir() if p.is_dir()]
+
+
+# --- final fix wave ---
+
+def _input_attrs(html: str, element_id: str) -> dict[str, str]:
+    tag = re.search(rf'<input\b[^>]*\bid="{element_id}"[^>]*>', html, re.S)
+    assert tag, element_id
+    return dict(re.findall(r'(\w+)="([^"]*)"', tag.group(0)))
+
+
+def test_number_inputs_use_the_model_limits():
+    # Item P: the page offers exactly what InstrumentConfig accepts.
+    from tabapp.instrument_config import FRETS_RANGE, REACH_RANGE
+
+    html = _text("index.html")
+    frets = _input_attrs(html, "frets")
+    assert (int(frets["min"]), int(frets["max"])) == FRETS_RANGE
+    for element_id in ("open_reach", "barre_reach"):
+        reach = _input_attrs(html, element_id)
+        assert (int(reach["min"]), int(reach["max"])) == REACH_RANGE, element_id
+    capo = _input_attrs(html, "capo")
+    assert (int(capo["min"]), int(capo["max"])) == (0, FRETS_RANGE[1] - 1)
+
+
+def test_octave_select_offers_every_value_the_model_accepts():
+    from tabapp.instrument_config import OCTAVE_RANGE
+
+    html = _text("index.html")
+    select = re.search(r'<select id="octave_shift"[^>]*>(.*?)</select>', html, re.S).group(1)
+    options = re.findall(r'<option value="([^"]+)">([^<]+)</option>', select)
+    lo, hi = OCTAVE_RANGE
+    assert {v for v, _ in options} == {"auto"} | {str(n) for n in range(lo, hi + 1)}
+    assert options == [("auto", "Auto"), ("3", "Up 3 octaves"), ("2", "Up 2 octaves"),
+                       ("1", "Up 1 octave"), ("0", "As written"), ("-1", "Down 1 octave"),
+                       ("-2", "Down 2 octaves"), ("-3", "Down 3 octaves")]
+
+
+def test_problems_badge_is_red_only_for_unplaced_notes():
+    # Item Q: a released held note is placed, so it is a warning, not an error.
+    app = _text("app.js")
+    badge = re.search(r'flagsBadge\.classList\.toggle\("is-warning",\s*([^;]+);', app).group(1)
+    assert "stats.unplaced === 0" in badge and "unplayable" not in badge
+
+
+def test_original_panel_follows_revision_and_kind():
+    # Item H: the cache key and the URL come from document.revision; TIFF gets a sentence.
+    app = _text("app.js")
+    body = re.search(r"function renderOriginal\(v\) \{(.*?)\n\}", app, re.S).group(1)
+    assert "doc.revision" in body and "doc.name" not in body
+    assert '"unsupported"' in body and "This image type cannot be previewed here." in body

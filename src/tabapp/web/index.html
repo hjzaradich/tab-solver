@@ -87,18 +87,18 @@
         </label>
         <label class="field">
           <span class="field-label">Capo</span>
-          <input id="capo" name="capo" type="number" min="0" max="24" step="1" inputmode="numeric">
+          <input id="capo" name="capo" type="number" min="0" max="35" step="1" inputmode="numeric">
         </label>
       </div>
       <div class="field-row">
         <label class="field">
           <span class="field-label">Reach, open hand</span>
-          <input id="open_reach" name="open_reach" type="number" min="1" max="12" step="1"
+          <input id="open_reach" name="open_reach" type="number" min="2" max="12" step="1"
                  inputmode="numeric" aria-describedby="reach-help">
         </label>
         <label class="field">
           <span class="field-label">Reach, with barre</span>
-          <input id="barre_reach" name="barre_reach" type="number" min="1" max="12" step="1"
+          <input id="barre_reach" name="barre_reach" type="number" min="2" max="12" step="1"
                  inputmode="numeric" aria-describedby="reach-help">
         </label>
       </div>
@@ -107,10 +107,13 @@
         <span class="field-label">Octave</span>
         <select id="octave_shift" name="octave_shift">
           <option value="auto">Auto</option>
+          <option value="3">Up 3 octaves</option>
+          <option value="2">Up 2 octaves</option>
           <option value="1">Up 1 octave</option>
           <option value="0">As written</option>
           <option value="-1">Down 1 octave</option>
           <option value="-2">Down 2 octaves</option>
+          <option value="-3">Down 3 octaves</option>
         </select>
       </label>
       <label class="field" id="part-field" hidden>

@@ -103,7 +103,7 @@ let inFlight = 0;              // commands queued or running
 let busyTimer = null;          // shows the busy indicator after BUSY_DELAY_MS
 let popover = null;            // {noteId} while the note popover is open
 let originalOpen = false;      // the "Show scan" panel
-let originalKey = "";          // which document the original panel currently shows
+let originalKey = "";          // document.revision the original panel currently shows
 let scanTimer = null;          // polls the scan while it runs
 let scanRefreshing = false;    // the full view is being fetched after a scan ended
 let dismissedScanError = "";   // the scan error the player closed
@@ -328,11 +328,17 @@ function renderOriginal(v) {
     originalKey = "";
     return;
   }
-  // Rebuild only when the document changed, so the image or PDF does not reload on every command.
-  const key = `${doc.kind}|${doc.name}|${doc.parts.join("|")}`;
+  // Rebuild only when another document was loaded, so the image or PDF does not reload on
+  // every command. The revision (not the name) tells two scans of one file name apart.
+  const key = String(doc.revision);
   if (key === originalKey) return;
   originalKey = key;
-  const url = originalUrl() + "&doc=" + encodeURIComponent(key);
+  if (doc.original_kind === "unsupported") {
+    els.originalBody.replaceChildren(paragraph("This image type cannot be previewed here.", "muted"));
+    return;
+  }
+  // The revision in the URL also keeps the browser from showing a cached older picture.
+  const url = originalUrl() + "&rev=" + encodeURIComponent(key);
   let frame;
   if (doc.original_kind === "pdf") {
     frame = document.createElement("iframe");
@@ -495,7 +501,8 @@ function renderProblems(v) {
   const score = v.score;
   els.flagsBadge.hidden = !(score && score.flags.length);
   els.flagsBadge.textContent = score ? String(score.flags.length) : "";
-  els.flagsBadge.classList.toggle("is-warning", Boolean(score && score.stats.unplayable === 0));
+  // Red only when a note has no tab; a released held note is placed, so it is a warning.
+  els.flagsBadge.classList.toggle("is-warning", Boolean(score && score.stats.unplaced === 0));
   if (!score) {
     els.flags.replaceChildren(paragraph("Open a piece to see its problems here.", "muted"));
     return;
