@@ -6,7 +6,8 @@ def test_data_dir_honours_env(tmp_path):
 
 
 def test_round_trip():
-    s = Settings(audiveris_path="C:/x/Audiveris.exe", instrument={"preset": "bass-4"})
+    s = Settings(audiveris_path="C:/x/Audiveris.exe", instrument={"preset": "bass-4"},
+                 show_notation=True)
     s.save()
     assert Settings.load() == s
     assert not (data_dir() / "settings.json.tmp").exists()
@@ -41,3 +42,11 @@ def test_partial_file_keeps_valid_keys():
         '{"audiveris_path": "a", "instrument": 3}', encoding="utf-8"
     )
     assert Settings.load() == Settings(audiveris_path="a")
+
+
+def test_show_notation_defaults_off_and_needs_a_bool():
+    assert Settings().show_notation is False
+    (data_dir() / "settings.json").write_text('{"show_notation": 1}', encoding="utf-8")
+    assert Settings.load().show_notation is False
+    (data_dir() / "settings.json").write_text('{"show_notation": true}', encoding="utf-8")
+    assert Settings.load().show_notation is True

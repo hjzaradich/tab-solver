@@ -13,7 +13,8 @@ from tabapp.session import Session, SessionError
 from tabapp.settings import Settings, data_dir
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
-VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner"}
+VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
+             "display"}
 
 @pytest.fixture
 def session():
@@ -73,6 +74,7 @@ def test_empty_session_view(session, monkeypatch):
     assert v["scan"] == {"state": "idle", "message": "", "file": ""}
     assert v["scanner"] == {"path": "", "found": False,
                             "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
+    assert v["display"] == {"show_notation": False}
 
 
 def test_instrument_view(session):
@@ -614,3 +616,91 @@ def test_custom_tuning_accepts_lower_case_names(session):
     # Item D, through the app.
     v = session.set_instrument({"preset": None, "tuning": "e2 a2 d3 g3 b3 e4"})
     assert v["instrument"]["tuning_text"] == "E2 A2 D3 G3 B3 E4"
+
+
+# --- The sheet music (notation) ---
+
+def test_open_reads_the_notation(session):
+    v = session.open_path(STUDY)
+    assert v["score"]["notation"]["clef"]["label"] == "Treble clef"
+    assert any(m["extra"] for m in v["score"]["moments"])
+    assert first_note(v)["notation"]["position"] == 7
+
+
+def test_notation_shows_the_file_as_written_whatever_the_octave(session):
+    session.open_path(STUDY)
+    v = session.set_instrument({"octave_shift": 0})
+    assert first_note(v)["name"] == "E5" and first_note(v)["notation"]["position"] == 7
+    v = session.set_instrument({"octave_shift": -2})
+    assert first_note(v)["notation"]["position"] == 7
+
+
+def test_octave_change_does_not_reread_the_notation(session, monkeypatch):
+    session.open_path(STUDY)
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the notation was read again")
+
+    monkeypatch.setattr("tabapp.session.read_notation", refuse)
+    assert session.set_instrument({"octave_shift": 0})["score"]["notation"] is not None
+
+
+def test_part_change_reads_that_parts_notation(session, two_parts):
+    v = session.open_path(two_parts)
+    assert first_note(v)["notation"]["position"] == 7          # E5 on a treble staff
+    v = session.set_instrument({"part": 1})
+    assert first_note(v)["notation"]["position"] == -7         # E3
+
+
+def test_unreadable_notation_still_opens_the_tab(session, monkeypatch, caplog):
+    def broken(*args, **kwargs):
+        raise ValueError("notation bug")
+
+    monkeypatch.setattr("tabapp.session.read_notation", broken)
+    caplog.set_level(logging.INFO, logger="tabapp")
+    v = session.open_path(STUDY)
+    assert v["score"]["stats"]["notes"] == 15 and v["score"]["notation"] is None
+    assert not any(m["extra"] for m in v["score"]["moments"])
+    assert any("sheet music" in r.getMessage() and r.exc_info for r in caplog.records)
+
+
+def test_unexpected_notation_error_still_opens_the_tab(session, monkeypatch):
+    monkeypatch.setattr("tabapp.session.build_notation", lambda notation: 1 / 0)
+    assert session.open_path(STUDY)["score"]["notation"] is None
+
+
+def test_set_display(session):
+    v = session.set_display({"show_notation": True})
+    assert v["display"] == {"show_notation": True}
+    assert json.loads((data_dir() / "settings.json").read_text(encoding="utf-8"))["show_notation"] is True
+    assert session.set_display({"show_notation": False})["display"] == {"show_notation": False}
+
+
+def test_display_is_remembered_across_sessions():
+    s = Session()
+    try:
+        s.set_display({"show_notation": True})
+    finally:
+        s.close()
+    s2 = Session()
+    try:
+        assert s2.view()["display"] == {"show_notation": True}
+    finally:
+        s2.close()
+
+
+@pytest.mark.parametrize("data", [{}, {"show_notation": 1}, {"show_notation": "yes"},
+                                  {"show_notation": None}, {"show_notation": True, "other": 1},
+                                  {"other": True}, [], "show_notation"])
+def test_set_display_rejects_anything_else(session, data):
+    before, saved = state(session.view()), settings_bytes()
+    with pytest.raises(SessionError, match=r"^That display setting is not valid\.$"):
+        session.set_display(data)
+    assert state(session.view()) == before and settings_bytes() == saved
+
+
+def test_set_display_with_a_document_keeps_it(session):
+    session.open_path(STUDY)
+    session.pin(0, 2, 5)
+    v = session.set_display({"show_notation": True})
+    assert v["pins"] == {"0": [2, 5]} and v["document"]["name"] == "study.musicxml"

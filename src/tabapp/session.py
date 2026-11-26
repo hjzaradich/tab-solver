@@ -1,7 +1,8 @@
 """The app's state and the commands that change it: ``Session`` IS the app.
 
 A session holds the instrument, the open document (a plain-XML copy in a private
-work folder), the solved score and the player's pins. Every public method takes
+work folder), the solved score, the part as printed (for the sheet music) and the
+player's pins. Every public method takes
 one lock, computes the new state completely, and only then swaps it in, so a
 command that fails leaves everything as it was. What the page shows is built by
 ``view()``; the score part of it comes from ``viewmodel``. Scanned pages are read
@@ -23,13 +24,14 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from tabsolver.instrument import PRESETS, Instrument
-from tabsolver.musicxml import list_parts, read_score, to_plain_xml, write_tab
+from tabsolver.musicxml import list_parts, read_notation, read_score, to_plain_xml, write_tab
 from tabsolver.render import ascii_tab, format_flags
 from tabsolver.score import Score
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__
 from tabapp.instrument_config import InstrumentConfig, preset_list
+from tabapp.notation import NotationData, build_notation
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
 from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanResult, audiveris_command,
@@ -79,6 +81,9 @@ class _Loaded:
     score: Score
     solution: Solution
     solve_ms: int
+    # The part as printed, for the sheet music; None when it could not be read. It depends
+    # only on the file and the part, so instrument and octave changes keep it.
+    notation: NotationData | None = None
 
 
 class Session:
@@ -142,6 +147,7 @@ class Session:
                     "found": find_audiveris(self._settings.audiveris_path) is not None,
                     "download_url": AUDIVERIS_URL,
                 },
+                "display": {"show_notation": self._settings.show_notation},
             }
 
     def scan_status(self) -> dict:
@@ -170,7 +176,8 @@ class Session:
     def _score_view(self) -> dict | None:
         if self._loaded is None:
             return None
-        score = build_score_view(self._loaded.score, self._loaded.solution, self._inst, self._pins)
+        score = build_score_view(self._loaded.score, self._loaded.solution, self._inst, self._pins,
+                                 self._loaded.notation)
         score["stats"]["solve_ms"] = self._loaded.solve_ms
         return score
 
@@ -255,6 +262,7 @@ class Session:
             score = self._read(incoming, cfg, inst, part)
             pins = _fitting_pins(project.pins, score, inst) if project else {}
             solution, ms = _timed_solve(score, inst, pins)
+            notation = _read_notation(incoming, part)
             os.replace(incoming, self._work_dir / _SOURCE)
         except (ValueError, OSError) as e:
             incoming.unlink(missing_ok=True)
@@ -264,7 +272,7 @@ class Session:
             # must never crash the app or leave a half-open document.
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"{error}the file could not be read.") from e
-        self._loaded = _Loaded(doc, parts, part, score, solution, ms)
+        self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation)
         self._revision += 1
         self._pins = pins
         if project:
@@ -457,6 +465,23 @@ class Session:
             log.info("scanner location %s", "set" if path else "cleared")
             return self.view()
 
+    # --- Display ---
+
+    def set_display(self, data: Mapping[str, object]) -> dict:
+        """Change how the piece is shown: ``{"show_notation": true|false}``; saved to settings.
+
+        Works with or without an open document; nothing is re-read or re-solved.
+        """
+        with self._lock:
+            # type() rather than isinstance(): 1 and 0 are not a switch position.
+            if (not isinstance(data, Mapping) or set(data) != {"show_notation"}
+                    or type(data["show_notation"]) is not bool):
+                raise SessionError("That display setting is not valid.")
+            self._settings.show_notation = data["show_notation"]
+            self._save_settings()
+            log.info("sheet music %s", "shown" if data["show_notation"] else "hidden")
+            return self.view()
+
     # --- Instrument ---
 
     def set_instrument(self, data: Mapping[str, object]) -> dict:
@@ -481,8 +506,11 @@ class Session:
                 else:
                     pins = _fitting_pins(self._pins, score, inst)
                 solution, ms = _timed_solve(score, inst, pins)
+                notation = self._loaded.notation
+                if part != self._loaded.part:
+                    notation = _read_notation(self._work_dir / _SOURCE, part)
                 loaded = dataclasses.replace(self._loaded, part=part, score=score,
-                                             solution=solution, solve_ms=ms)
+                                             solution=solution, solve_ms=ms, notation=notation)
             dropped = len(self._pins) - len(pins)
 
             self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
@@ -725,6 +753,19 @@ def _fitting_pins(pins: Pins, score: Score, inst: Instrument) -> Pins:
     pitches = {n.id: n.pitch for n in score.notes}
     return {nid: spot for nid, spot in pins.items()
             if nid in pitches and spot in inst.positions(pitches[nid])}
+
+
+def _read_notation(source: Path, part: int) -> NotationData | None:
+    """The sheet music of ``part``, or None (logged) when it cannot be read.
+
+    WHY never raise: the tab is the app's purpose; a file the tab can use must open
+    even when something about its printed form defeats the notation reader.
+    """
+    try:
+        return build_notation(read_notation(source, part=part))
+    except Exception:
+        log.exception("the sheet music of part %d could not be read; showing the tab only", part + 1)
+        return None
 
 
 def _timed_solve(score: Score, inst: Instrument, pins: Pins) -> tuple[Solution, int]:

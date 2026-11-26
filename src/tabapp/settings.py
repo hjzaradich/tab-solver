@@ -1,7 +1,8 @@
 """Where the app keeps its files, and the small persisted user settings.
 
 ``data_dir()`` is the single answer to "where do we write?"; ``Settings`` is
-the JSON file inside it. Loading never raises: a damaged file is set aside.
+the JSON file inside it (scanner location, last instrument, whether the sheet
+music is shown). Loading never raises: a damaged file is set aside.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ class Settings:
 
     audiveris_path: str = ""  # "" means auto-detect
     instrument: dict | None = None  # last InstrumentConfig.to_dict()
+    show_notation: bool = False  # draw the sheet music above the tab
 
     @classmethod
     def load(cls, path: Path | None = None) -> "Settings":
@@ -60,6 +62,8 @@ class Settings:
             value = data.get(f.name, getattr(defaults, f.name))
             if f.name == "audiveris_path":
                 ok = isinstance(value, str)
+            elif f.name == "show_notation":
+                ok = isinstance(value, bool)
             else:
                 ok = value is None or isinstance(value, dict)
             values[f.name] = value if ok else getattr(defaults, f.name)

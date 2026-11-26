@@ -181,6 +181,16 @@ def test_clear_pins_removes_a_pin(srv):
     assert call(srv, "POST", "/api/clear-pins")["pins"] == {}
 
 
+def test_display_route(srv):
+    assert call(srv, "GET", "/api/state")["display"] == {"show_notation": False}
+    assert call(srv, "POST", "/api/display", {"show_notation": True})["display"] == {"show_notation": True}
+    r = raw(srv, "POST", "/api/display", {"show_notation": "on"})
+    assert (r.status, r.json) == (400, {"error": "That display setting is not valid."})
+    assert raw(srv, "POST", "/api/display", b"[1]").status == 400
+    assert raw(srv, "GET", "/api/display").status == 405
+    assert call(srv, "GET", "/api/state")["display"] == {"show_notation": True}
+
+
 def test_scan_route(srv):
     assert call(srv, "GET", "/api/scan") == {"state": "idle", "message": "", "file": ""}
 
@@ -418,7 +428,7 @@ def test_busy_port_raises(sess, srv):
 
 
 def test_routes_table_points_at_handler_methods():
-    assert len(ROUTES) == 10
+    assert len(ROUTES) == 11
     for (method, path), name in ROUTES.items():
         assert method in ("GET", "POST") and path.startswith("/api/")
         assert callable(getattr(server_mod._Handler, name)), name
