@@ -1,0 +1,196 @@
+# Troubleshooting
+
+Each entry: **symptom**, the likely **cause**, and the **fix**. Start with the log (last
+section) when the cause is unclear.
+
+## Using the app
+
+### The window does not open
+
+- **Cause:** the native window uses Microsoft Edge WebView2. It ships with Windows 11 but can
+  be missing or broken on older or trimmed systems. pywebview may also be missing when
+  running from source.
+- **What happens:** Tab Solver opens in your web browser instead. The log says
+  `the app window could not be opened` with the reason.
+- **Fix:** install the "Evergreen" WebView2 Runtime from Microsoft's WebView2 page, then
+  start Tab Solver again. From source: `python -m pip install "pywebview>=6"`.
+- **Note:** when the built exe falls back to the browser it keeps running in the background
+  with no window of its own. Closing the browser tab does not stop it. Stop it in Task
+  Manager (`TabSolver.exe`) when you are done.
+
+### The window is blank, or says "Tab Solver is not answering"
+
+- **Cause:** the page cannot reach Tab Solver's local server: it stopped (crashed, or a second
+  window outlived the first), or security software blocks connections to `127.0.0.1`.
+- **Fix:** close the window and start Tab Solver again. If it keeps happening, look at the
+  log for an error at start-up. Some firewalls or "web protection" features block local
+  connections; allow `TabSolver.exe` (it only listens on `127.0.0.1`, never on the network).
+- A message with a **Try again** button at start-up means the first request failed; try
+  again, then restart.
+
+### `TabSolver.exe` does nothing when double-clicked
+
+- Look for `%APPDATA%\TabSolver\logs\app.log` (a line `Tab Solver could not start` with
+  details) or a file `TabSolver-crash.txt` next to the exe (when even the log could not be
+  written).
+- Make sure the whole `TabSolver` folder was copied, not just the exe.
+
+### Windows SmartScreen or antivirus blocks the exe
+
+- **Cause:** the exe is new and not code-signed, so Windows does not recognise it. Packed
+  Python apps sometimes trigger antivirus false alarms.
+- **Fix:** SmartScreen: click **More info** → **Run anyway** (only for a copy you built or got
+  from someone you trust). Antivirus: restore the file from quarantine and add the
+  `TabSolver` folder as an exception. The build already avoids UPX packing and the single-file
+  mode, the usual triggers. A lasting fix is code signing (see
+  [OPEN-ITEMS.md](OPEN-ITEMS.md)).
+
+### "Port 8765 is already in use"
+
+- **Cause:** `--port` asked for a port another program (or another Tab Solver) holds.
+- **Fix:** leave out `--port` (any free port is used) or pick another number.
+
+## Opening and scanning
+
+### "Scanning needs the free program Audiveris, which was not found on this computer."
+
+- **Cause:** Audiveris is not installed, or not where Tab Solver looks.
+- **Where it looks**, in order: the location chosen in **Scanner…**; the environment variable
+  `AUDIVERIS_EXE`; `%ProgramFiles%\Audiveris\Audiveris.exe`;
+  `%ProgramFiles(x86)%\Audiveris\Audiveris.exe`;
+  `%LOCALAPPDATA%\Programs\Audiveris\Audiveris.exe`; `Audiveris` on the `PATH`.
+- **Fix:** install Audiveris from <https://github.com/Audiveris/audiveris/releases/latest>. If
+  it is somewhere else, in the app window open **Scanner…** → **Choose location…** and pick
+  `Audiveris.exe`. In browser mode that button is not available: set `AUDIVERIS_EXE` to the
+  full path of `Audiveris.exe` and restart Tab Solver. The **Scanner…** dialog shows "Audiveris
+  found" when it works.
+
+### "The scanner did not find any music in this file."
+
+- **Cause:** Audiveris could not recognise staves: a photo at an angle or in poor light,
+  low resolution, handwriting, very small print, or a page that is not music. The lines
+  under the message are Audiveris' own last output lines and may name the problem.
+- **Fix:** scan at 300 dpi, black and white or greyscale, straight and flat; crop to the
+  music; try one page at a time. If Audiveris itself works but recognises nothing, so will
+  Tab Solver. You can open the page in Audiveris directly to see what it makes of it.
+
+### A scan takes very long or never ends
+
+- **Cause:** Audiveris is slow on large or multi-page PDFs (minutes per page are possible).
+  Tab Solver stops it after 30 minutes ("The scanner took too long and was stopped.").
+- **Fix:** scan one page at a time. To stop a scan now, close Tab Solver: it stops Audiveris
+  and every process it started. If a `java.exe` belonging to Audiveris stays behind (for
+  example after Tab Solver was killed), end it in Task Manager.
+
+### Scan results look wrong
+
+Scanners make mistakes (wrong rhythms, missed accidentals). Use **Show scan** to compare.
+Export MusicXML, fix it in a notation program such as MuseScore, and open the fixed file.
+
+### Trying a real scan by hand
+
+1. Install Audiveris (above).
+2. From source, `python -m pytest -m realscan -v` runs the real scan test on
+   `tests/fixtures/scan_page.png` (expects 8 notes C4 D4 E4 F4 G3 A3 B3 C4).
+3. In the app, open a clean one-page PDF of simple guitar music, wait for the banner to go,
+   then **Show scan** and compare note by note.
+
+### A file will not open ("Cannot open …: …")
+
+The text after the colon is the reason: `not valid XML`, `not a valid compressed MusicXML
+file`, `score-timewise MusicXML is not supported; export as score-partwise`, `the file has no
+parts.`, `this file type is not supported.` and so on. Re-export the file from your notation
+program as MusicXML (uncompressed `.musicxml` is safest). The previous piece stays open.
+
+## The tab
+
+### Everything is flagged out of range
+
+- **Cause:** the octave was read wrongly (a part written for another instrument, or a file
+  without octave information), or the instrument is wrong (a guitar part on a bass).
+- **Fix:** change **Octave** in the Instrument panel ("Down 1 octave", "Up 1 octave"), or pick
+  the right instrument. The hint above the Problems list appears when more than half the notes
+  are out of range.
+
+### The tab is an octave too high (lots of 12th-fret notes) after choosing Custom tuning
+
+- **Cause:** a custom tuning has no "written an octave higher" rule, so with Octave on Auto a
+  plain guitar file is read as written. The presets read guitar and bass music an octave down.
+- **Fix:** set **Octave** to "Down 1 octave". (Listed in [OPEN-ITEMS.md](OPEN-ITEMS.md).)
+
+### A pin vanished
+
+- **Cause:** after a change of instrument, tuning, capo, frets or octave the pinned note no
+  longer sounds at that string and fret, so the pin was removed (a message says
+  "Removed N pins that no longer fit."). Changing the **Part** removes all pins, because note
+  numbers belong to a part. A project opened with a different instrument drops pins the same
+  way.
+- **Fix:** pin the note again in its new place.
+
+### I cannot pick another place for a pinned note
+
+A pinned note only lists its pin. Click **Unpin**, then click the note again.
+
+### A note is marked "Held note released" but has a number
+
+That is expected: the new note is played, and the note that was still ringing has to be let
+go early. The command line and the text export call this "cannot be played".
+
+### Settings are wrong or the app keeps choosing a strange instrument
+
+Delete `%APPDATA%\TabSolver\settings.json` (Tab Solver must be closed). Defaults return.
+
+## The log
+
+- Location: `%APPDATA%\TabSolver\logs\app.log`. Older logs: `app.log.1` … `app.log.3`
+  (each up to 1 MB). From source with `TABSOLVER_HOME` set, it is under that folder instead.
+- Each line: `time LEVEL logger: message`, e.g.
+
+  ```
+  2026-11-25 18:40:02,113 INFO tabapp.__main__: Tab Solver 0.1.0 starting (frozen=True, python 3.12.10)
+  2026-11-25 18:40:05,871 INFO tabapp: opened Sample study.musicxml: 15 notes, 2 flags, solved in 3 ms
+  ```
+
+- Every error the player sees is also logged as `ERROR` or `WARNING` with a full traceback
+  below it. Search for `ERROR` and read the traceback from the bottom up: the last line is
+  the error, the lines above show where it happened.
+- `scan started:`, `scanner exited with code N`, `scan finished:` and `scan of <name> failed`
+  mark a scan's life.
+- More detail: start with `--debug` (from source: `python -m tabapp --debug`; the exe:
+  `TabSolver.exe --debug` from a terminal). Every request to the local server is then logged.
+
+## Developers
+
+### `python -m tabapp` says "No module named tabapp"
+
+- **Cause:** `src` is not on Python's path.
+- **Fix:** either `python -m pip install -e ".[app,dev]"` once, or set the path in that
+  terminal: Git Bash `PYTHONPATH=src python -m tabapp`; PowerShell `$env:PYTHONPATH = "src"`
+  then `python -m tabapp`. Run from the repo root. (`python -m pytest` does not need this.)
+
+### The build fails inside OneDrive
+
+- **Cause:** OneDrive locks and syncs files while PyInstaller writes them ("Access is
+  denied", "The process cannot access the file").
+- **Fix:** `packaging/build.ps1` already puts PyInstaller's work folder in
+  `%LOCALAPPDATA%\TabSolver-build\work`. If deleting or writing `dist\TabSolver` still fails,
+  pause OneDrive syncing during the build, or copy the repo outside OneDrive and build there.
+  Also close any running `TabSolver.exe` from `dist` first.
+
+### A build self-test fails or times out
+
+`build.ps1` prints the JSON the exe wrote. `"webview": false` means pywebview was not
+bundled; a `--window-selftest` error names the failed check (`title`, `bridge_methods`,
+`sample_opened`, ...). A self-test that does not finish is killed after 120/180 s. Run the
+same flag from source first (`python -m tabapp --window-selftest out.json`).
+
+### Tests hang or leave processes behind
+
+- The scan tests start `tests/app/fake_audiveris.py` as a child Python process; a "slow"
+  case sleeps 30 s and must be stopped by the test. If you interrupt pytest (Ctrl+C) during
+  those tests, a `python.exe` may linger for up to 30 s; end it in Task Manager if needed.
+- `-m realscan` starts the real Audiveris (Java). Interrupting it can leave `java.exe`
+  running; end it in Task Manager.
+- A test that opens a `Session` or server must close it (`s.close()`, `server.stop()`),
+  otherwise threads and temp folders linger and `tmp_path` cannot be deleted on Windows.
+- `python -m pytest --durations=15` lists the slowest tests; the full run takes about 80 s.

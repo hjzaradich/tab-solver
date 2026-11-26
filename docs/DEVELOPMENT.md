@@ -1,0 +1,408 @@
+# Development guide
+
+How to set up, run, test and build Tab Solver, and step-by-step recipes for common changes.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) first for the module map.
+
+## Setup
+
+Windows 11, Python 3.10 or newer (built and tested with 3.12), from the repo root.
+
+Either install the packages once in editable mode (adds the `tab-solver` and
+`tab-solver-app` commands and pulls in pywebview and pytest):
+
+```
+python -m pip install -e ".[app,dev]"
+```
+
+or put `src` on the path in each shell instead of installing:
+
+```
+PYTHONPATH=src python -m tabapp
+```
+
+(Git Bash), or in PowerShell:
+
+```
+$env:PYTHONPATH = "src"
+python -m tabapp
+```
+
+| Command | Works after `pip install -e` | Works with `PYTHONPATH=src` |
+| --- | --- | --- |
+| `python -m pytest` | yes | yes (pytest adds `src` and `tests` itself, see `pyproject.toml`) |
+| `python -m tabapp` | yes | yes |
+| `python -m tabsolver.cli` | yes | yes |
+| `tab-solver` | yes | no (the script exists only after installing) |
+
+Without pywebview the app still runs; it opens in your browser instead of a window.
+
+Other optional tools: `pyinstaller` (build only, installed by the build script), Node.js
+(only to syntax-check the JavaScript in `tests/app/test_web_assets.py`; skipped without it),
+Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audiveris.py`).
+
+## Running the tests
+
+```
+python -m pytest
+```
+
+About 875 tests, about 80 s. No network, no Audiveris, no pywebview, no display needed.
+Run it before and after every change. Useful variants:
+
+```
+python -m pytest tests/test_solver.py -q
+python -m pytest -k pin -q
+python -m pytest --durations=15
+python -m pytest -m realscan -v
+```
+
+The last one runs the opt-in test `tests/app/test_scan_real.py`, which scans
+`tests/fixtures/scan_page.png` with the real Audiveris (about 15 s; skipped when Audiveris is
+not installed). The default run deselects it (`addopts` in `pyproject.toml`).
+
+## Running the app from source
+
+```
+python -m tabapp
+python -m tabapp tests/fixtures/study.musicxml
+python -m tabapp --browser --port 8765 --no-open --debug
+```
+
+Browser mode prints `Tab Solver is running at http://127.0.0.1:<port>/` and opens your
+browser unless `--no-open`; stop it with Ctrl+C. The window and the browser show the same
+page; only the window has the bridge (native dialogs, choosing the scanner location).
+
+`--debug` sets the log to DEBUG (every HTTP request is logged, without query strings) and
+turns on pywebview's developer tools in the window (right-click → Inspect).
+
+`.claude/launch.json` holds a preview configuration named `tab-solver-browser` that starts
+the app in browser mode on port 8765 with `--no-open`, for tools that drive a preview
+browser.
+
+### `python -m tabapp` options
+
+| Option | Meaning |
+| --- | --- |
+| `FILE` | Optional. A piece to open at start (MusicXML, `.tabproj` or a scan). A file that fails to open is reported and the app starts anyway |
+| `--browser` | Show the page in the default browser instead of the native window |
+| `--port` | Port to listen on (default: any free one). A taken port prints "Port N is already in use." and exits 1 |
+| `--no-open` | In browser mode, do not open the browser (print the address only) |
+| `--debug` | Debug detail in the log; developer tools in the window |
+| `--selftest` | `--selftest OUT`: no window; open the sample, fetch the page and `/api/state` through the real server, build all three exports, write JSON to OUT; exit 0 when ok |
+| `--window-selftest` | `--window-selftest OUT`: open the real window, check its title, the `#tab` element, the four bridge methods, a JavaScript → Python round trip, and that clicking "Try the sample piece" draws fret numbers; write JSON to OUT; close the window. 30 s limit |
+
+Real `--selftest` run from source:
+
+```
+PYTHONPATH=src python -m tabapp --selftest "$TEMP/selftest.json"
+```
+
+prints (and writes to the file):
+
+```
+{"ok": true, "version": "0.1.0", "notes": 15, "placed": 15, "flags": 2, "page_bytes": 9948, "frozen": false, "webview": true}
+```
+
+## Building TabSolver.exe
+
+```
+powershell -ExecutionPolicy Bypass -File packaging\build.ps1
+```
+
+`packaging/build.ps1`:
+
+1. installs pywebview and PyInstaller if missing;
+2. deletes only `dist\TabSolver\` and runs PyInstaller with `packaging/TabSolver.spec`,
+   using a work folder in `%LOCALAPPDATA%\TabSolver-build\work` (outside OneDrive, which
+   locks and syncs build files);
+3. runs `TabSolver.exe --selftest OUT <sample>` (limit 120 s) and requires `ok`, `frozen`
+   and `webview` all true; then `--window-selftest OUT` (limit 180 s) and requires `ok`.
+   A self-test that hangs is killed with `taskkill`.
+
+Output: `dist\TabSolver\TabSolver.exe` (about 4.5 MB) plus its support folder (about 23 MB in
+total). Ship the whole `dist\TabSolver` folder. The exe is one-folder and windowed (no
+console), without UPX. Version info comes from `tabapp.__version__`; the icon is
+`packaging/icon.ico` (regenerate with `python packaging/make_icon.py`).
+
+To release a new version: change `__version__` in `src/tabapp/__init__.py` and `version` in
+`pyproject.toml` together, then build.
+
+## Testing conventions
+
+- Tests mirror modules: `test_<module>.py` in `tests/` for `tabsolver`, in `tests/app/` for
+  `tabapp`. Base names must be unique across the whole `tests/` tree (there are no
+  `__init__.py` files).
+- Shared builders: `tests/helpers.py` (`note`, `seq`, `xml_note`, `xml_score`, `mxl_bytes`,
+  `TWO_PART_SCORE`). Import as `from helpers import ...`.
+- Fixtures: `tests/fixtures/study.musicxml` (the sample piece: a chord, a tie, a grace note
+  and an impossible bar), `tests/fixtures/scan_page.png` (one synthetic staff for the real
+  scan test; generator `tests/fixtures/make_scan_page.py`, needs Pillow).
+- `tests/app/conftest.py` applies to every app test: `TABSOLVER_HOME` and the temp folder
+  point into `tmp_path`, and no test can open a real window. Tests never write outside
+  `tmp_path`.
+- Scans are tested with `tests/app/fake_audiveris.py` (behaviour chosen by the input file
+  name: `fail`, `empty`, `slow`, `two`), passed as `Session(scan_command=...)`.
+- The solver's grouped passes are checked against a plain all-pairs search in
+  `tests/test_solver_oracle.py`; `tests/test_solver_speed.py` is a speed guard (4 s).
+- The page has no JavaScript test runner. `tests/app/test_web_assets.py` checks the files
+  statically (every id the scripts use exists once, no external URLs, no `innerHTML`, no
+  inline scripts, modules parse under Node). Behaviour is checked by hand (checklist below)
+  and by `--window-selftest`.
+- Windows: close files, sessions (`s.close()`) and servers (`server.stop()`) in tests so
+  `tmp_path` can be deleted; always pass `encoding="utf-8"`.
+- `tests/test_docs.py` keeps these documents honest: links, backticked paths, routes and
+  view keys in [API.md](API.md), command lines, and the option table above.
+
+## How do I…
+
+Every recipe below was checked against the code. After each: `python -m pytest`.
+
+### …add an instrument preset
+
+1. `src/tabsolver/instrument.py`: add a line to `PRESETS`, e.g.
+   `_preset("baritone", "B1 E2 A2 D3 F#3 B3", 22, 5, 4)` (tuning lowest string first,
+   frets, open reach, barre reach). `_preset` gives `written_octave_shift=-1` (written an
+   octave above sounding, like guitar); for an instrument written at pitch use
+   `dataclasses.replace(_preset(...), written_octave_shift=0)`.
+2. `src/tabapp/instrument_config.py`: add its picker label to `PRESET_LABELS`.
+3. Tests: `tests/test_instrument.py` (`test_presets`: a `positions` check), and update the
+   exact label dict in `test_preset_labels_are_for_people` in
+   `tests/app/test_instrument_config.py`.
+4. The command line help, the view's `presets` list and the page's picker pick it up
+   automatically. Add a row to the preset table in `README.md`.
+
+### …add a setting to the instrument panel
+
+Example: a new whole-number field `max_fret_span`.
+
+1. `src/tabapp/instrument_config.py`: add the field to `InstrumentConfig` with a default;
+   validate it in `from_dict` (the loop over `dataclasses.fields`; non-int fields need their
+   own branch); pass it on in `build()` (both branches).
+2. If the solver needs it: add it to `Instrument` in `src/tabsolver/instrument.py` (with a
+   check in `__post_init__`) and use it where it matters (`shapes.py`, `cost.py`).
+3. The view gets it for free (`**self._cfg.to_dict()` in `Session.view`), as do
+   `POST /api/instrument` (`_CONFIG_FIELDS` is built from the dataclass), settings and
+   project files (old files without the key get the default).
+4. `src/tabapp/web/index.html`: add a labelled `<input id="max_fret_span">` inside
+   `#instrument-form`.
+5. `src/tabapp/web/app.js`: add it to `els`; add it to `TEXT_FIELDS` (text and number
+   inputs: commit on change/Enter, Escape undoes) or give it its own `change` listener in
+   `wireInstrumentForm` (selects); set it from the view in `renderInstrument`
+   (`setField(...)`); add it to `BUSY_FORM_CONTROLS`.
+6. Tests: `tests/app/test_instrument_config.py` (validation), `tests/app/test_session.py`
+   (`set_instrument` re-solves and saves). The id check in `tests/app/test_web_assets.py`
+   runs automatically. Add `instrument.max_fret_span` to the instrument table in
+   [API.md](API.md) (`tests/test_docs.py` fails until you do).
+
+### …add a field to the view and show it on the page
+
+1. Score data: add the key in `src/tabapp/viewmodel.py` (`build_score_view`,
+   `_moment_view`, `_note_view` or `_flag_view`). Session data: add it in `Session.view()`
+   or `_document_view()` in `src/tabapp/session.py`.
+2. Compute everything shown in Python (wording, rounding, plurals); JavaScript only places it.
+3. Draw it: `src/tabapp/web/app.js` in the matching `render*` function (status bar:
+   `renderStatus`; Problems: `renderProblems`; header: `renderHeader`), or in
+   `src/tabapp/web/tabview.js` for the tab itself. Put text in `textContent`, never HTML.
+4. Tests: `tests/app/test_viewmodel.py` (score keys; note `VIEW_KEYS` there) or
+   `tests/app/test_session.py` (top-level `VIEW_KEYS`), and the key table in [API.md](API.md).
+
+### …add an API command
+
+1. `src/tabapp/session.py`: add a public method that takes the lock, validates, computes the
+   new state completely, swaps it in, logs one info line and `return self.view()`. Refuse
+   with `SessionError("<sentence for the player>")`; inside an `except` use
+   `raise _wrapped(...) from e` so the traceback is logged.
+2. `src/tabapp/server.py`: add `def _cmd_<name>(self) -> dict` to `_Handler` (read input
+   with `self._json_fields(...)`, `self._json_body()` or `self._query`) and one entry in
+   `ROUTES`, e.g. `("POST", "/api/transpose"): "_cmd_transpose"`. Never accept a file path
+   from the request (`test_no_route_handler_takes_a_path_from_the_body` checks).
+3. `src/tabapp/web/app.js`: call it as `runCommand(() => post("/api/transpose", {...}))`.
+4. Tests: the session method in `tests/app/test_session.py`; the route in
+   `tests/app/test_server.py` (and bump `len(ROUTES) == 10` in
+   `test_routes_table_points_at_handler_methods`). Document the route in [API.md](API.md)
+   (`tests/test_docs.py` checks).
+
+### …add a bridge method (native window only)
+
+Use the bridge only for what needs the desktop: native dialogs, file paths, launching things.
+
+1. `src/tabapp/desktop.py`: add a public method on `Bridge`, decorated with `@_contained`
+   (errors become `{"error": ...}`); keep state in `_`-prefixed attributes (pywebview
+   exposes every public attribute). Add the name to `_BRIDGE_METHODS` (the window self-test
+   compares the list exactly). File dialogs go through `self._dialog("OPEN"|"SAVE", ...)`;
+   filters must look like `"Label (*.ext;*.ext)"`.
+2. `src/tabapp/web/app.js`: `const api = bridge(); if (api) runCommand(async () =>
+   bridgeView(await api.my_method()))`. Provide a browser-mode fallback or hide the control
+   when `bridge()` is null (see `fillScannerDialog`).
+3. Tests: `tests/app/test_desktop.py` with the fake window there; update
+   `test_bridge_exposes_only_its_four_methods`. Add a row to the bridge table in
+   [API.md](API.md).
+
+### …add an export format
+
+1. `src/tabapp/session.py`: add the name to `EXPORT_FORMATS` and a branch in `_build_export`
+   returning `(suggested file name, bytes)`.
+2. `src/tabapp/server.py`: add the suffix's content type to `_EXPORT_TYPES` (otherwise it is
+   served as `application/octet-stream`).
+3. `src/tabapp/desktop.py`: add the suffix's label to `_SAVE_LABELS` for the Save dialog.
+4. `src/tabapp/web/index.html`: add a `role="menuitem"` button with `data-format="<name>"`
+   inside `#export-menu`; `app.js` wires every menu item automatically.
+5. Tests: `tests/app/test_export.py` (update `test_formats`, which asserts the exact tuple);
+   `--selftest` builds every format automatically. Update the table in [API.md](API.md).
+
+### …change how the tab is drawn
+
+- Layout and geometry: `src/tabapp/web/tabview.js`. Constants at the top (`STRING_GAP`,
+  `MIN_COLUMN`, `MAX_COLUMN`, ...); column widths in `columnWidth`; line breaking in
+  `packSystems`; one line of tab in `drawSystem`; fret numbers in `placedNote`; unplaced
+  notes in `unplacedNote`; flag marks in `drawUnplayableMark` and `drawCloseCall`.
+- Colours and fonts: `src/tabapp/web/style.css` (tokens on `:root`, redefined for dark mode;
+  drawing classes `tab-*`).
+- What is drawn (labels, which column is flagged, titles): Python, in
+  `src/tabapp/viewmodel.py`.
+- The text tab (command line and text export) is `ascii_tab` in `src/tabsolver/render.py`,
+  tested in `tests/test_render.py`.
+- Check by hand with the checklist below in light and dark mode and at 900 px wide.
+
+### …support another scan engine
+
+The engine is a command line that turns a page into MusicXML files in a folder.
+
+1. `src/tabapp/scan.py`: write `<engine>_command(exe, src, out_dir) -> list[str]` and a
+   finder like `find_audiveris`. `run_scan` already runs any command, collects
+   `*.mxl/*.musicxml/*.xml` below `out_dir`, applies the time limit and kills the process
+   tree. Adapt `progress_message` (it reads Audiveris "StepMonitoring" lines) or return
+   `None` to keep the text.
+2. `src/tabapp/session.py`: `Session(scan_command=...)` already accepts the command builder.
+   Choosing the engine means changing `_start_scan` (which calls `find_audiveris`) and the
+   `scanner` part of `view()` (`AUDIVERIS_URL`, `_NO_SCANNER`), plus `Settings` if the
+   location must be remembered.
+3. Page: the scanner dialog in `index.html` and `fillScannerDialog` in `app.js` say
+   "Audiveris"; `Bridge.open_external` allows only `AUDIVERIS_URL`.
+4. Tests: `tests/app/test_scan.py`, `tests/app/test_session_scan.py` (stand-in engine
+   `tests/app/fake_audiveris.py`), plus a `realscan`-marked test like
+   `tests/app/test_scan_real.py`.
+
+### …change a solver weight or rule
+
+- Weights: defaults in `Weights` in `src/tabsolver/cost.py`; formulas in `shape_cost`,
+  `move_cost`, `shift_cost`. Nothing passes other weights in, so the defaults are what the
+  app and command line use.
+- Validity rules: `src/tabsolver/shapes.py` (`_candidates` rule 1, `_string_assignments`
+  rule 2, `_fingerings` rules 3–6, `_barre_is_clear` rule 7, `_in_reach` rule 8). Keep
+  `why_unplayable` in step.
+- Search: `src/tabsolver/solver.py`. If `move_cost` stops being "infinite or a function of
+  the two positions", the grouping in `_step`/`_backward` is no longer exact; update it and
+  the reasoning in its docstring, and keep `tests/test_solver_oracle.py` passing.
+- Tests: `tests/test_shapes.py`, `tests/test_cost.py`, `tests/test_solver.py`,
+  `tests/test_alternatives.py`, `tests/test_solver_oracle.py`. Explain in
+  [SOLVER.md](SOLVER.md).
+
+### …make the solver prefer or avoid something and see the effect
+
+1. Pick the weight ([SOLVER.md](SOLVER.md#8-tuning-weights) lists what each does).
+2. Compare old and new on real pieces before changing the default: run the comparison
+   script in [SOLVER.md](SOLVER.md#8-tuning-weights) with `Weights(<name>=<value>)`. It
+   prints every note whose string/fret changed and both total costs.
+3. Try at least the sample, a chordal piece and a fast single-line piece. When happy,
+   change the default in `Weights`, run `python -m pytest`, fix the expectations that moved
+   on purpose, and record the change in [DECISIONS.md](DECISIONS.md).
+
+### …change the wording of a message the player sees
+
+| Message | Where |
+| --- | --- |
+| Opening, pins, exports, scans ("Cannot open …", "Open a piece first.") | `SessionError(...)` / `_wrapped(...)` in `src/tabapp/session.py`; `_reason` for file errors; `_NO_SCANNER` |
+| Why a file is unreadable ("not valid XML", …) | `ValueError` texts in `src/tabsolver/musicxml.py` and `src/tabapp/project.py` |
+| Invalid instrument numbers ("capo must be between 0 and frets - 1") | `Instrument.__post_init__` in `src/tabsolver/instrument.py`; `InstrumentConfig.from_dict` |
+| Flag sentences ("F would have to be let go to play B") | `_MESSAGES`, `_flag` calls and `_close_call` in `src/tabsolver/solver.py` (shared with the command line) |
+| Flag titles, range hint | `FLAG_TITLES`, `RANGE_HINT` in `src/tabapp/viewmodel.py` |
+| Scan progress and failures | `_STEP_TEXT`, `ScanError` texts in `src/tabapp/scan.py` |
+| Generic errors | `GENERIC_ERROR` in `src/tabapp/desktop.py`; 500 text in `src/tabapp/server.py`; `NOT_ANSWERING` in `src/tabapp/web/api.js` |
+| Notices ("Removed 1 pin that no longer fits.") | `_note_dropped_pins`, `_scan_worker` in `src/tabapp/session.py` |
+| Fixed page text, summaries ("1 note cannot be placed") | `src/tabapp/web/index.html`; `problemSummary`, `renderStatus` in `src/tabapp/web/app.js` |
+| Command-line flag kind ("cannot be played") | `_KIND_TEXT` in `src/tabsolver/render.py` |
+
+Then search the tests for the old text (many assert exact messages) and update them:
+`git grep -n "old text" tests`. Player messages: plain words, no class names or tracebacks,
+end with a full stop.
+
+### …debug a wrong tab for one bar
+
+1. Reproduce outside the app with the same instrument:
+
+   ```
+   python -m tabsolver.cli piece.musicxml -o out.musicxml --instrument guitar --capo 2
+   ```
+
+   For a `.tabproj`, export MusicXML from the app first, or read the project's `musicxml`
+   text into a file. The note ids the app uses are the same as `--pin ID:STRING:FRET` ids.
+2. Print placements, alternatives and costs for the bar (change the path and bar number):
+
+   ```python
+   from pathlib import Path
+   from tabsolver.cost import Weights, shape_cost
+   from tabsolver.instrument import PRESETS
+   from tabsolver.musicxml import read_score
+   from tabsolver.pitch import pitch_name
+   from tabsolver.score import moments
+   from tabsolver.shapes import shapes_for
+   from tabsolver.solver import solve
+
+   inst = PRESETS["guitar"]
+   score = read_score(Path("piece.musicxml"), default_octave_shift=inst.written_octave_shift)
+   sol = solve(score, inst)
+   for n in score.notes:
+       if n.measure == "4":
+           print(n.id, pitch_name(n.pitch), "beat", n.beat, "->", sol.placements.get(n.id))
+           for a in sol.alternatives.get(n.id, []):
+               print("    string", a.string, "fret", a.fret, "+%.2f" % a.extra_cost)
+   for f in sol.flags:
+       print(f)
+   # Every shape of one moment with its own cost:
+   m = next(m for m in moments(score) if score.by_id(m.starting[0]).measure == "4")
+   for s in shapes_for([score.by_id(i) for i in m.sounding], inst):
+       print(round(shape_cost(s, inst, Weights()), 2), s)
+   ```
+
+   On the sample this prints, for bar 4:
+
+   ```
+   15 F2 beat 1 -> Placement(note_id=15, string=6, fret=1, finger=1)
+       string 6 fret 1 +0.00
+   14 B4 beat 3 -> Placement(note_id=14, string=1, fret=7, finger=4)
+       string 1 fret 7 +0.00
+       string 2 fret 12 +0.50
+       string 3 fret 16 +0.90
+   ```
+
+3. Wrong octave (everything high or flagged out of range)? Compare with `--octave-shift`;
+   the reader's rule is in `_shift` in `src/tabsolver/musicxml.py`.
+4. Turn the case into a test: build the notes with `note(...)`/`seq(...)` from
+   `tests/helpers.py` (or a tiny file with `xml_score`) in `tests/test_solver.py`, assert the
+   placement you expect, watch it fail, then fix the rule or weight.
+5. In the running app, `--debug` logs each request; every opened file logs
+   `opened <name>: N notes, F flags, solved in T ms`.
+
+## Manual UI checklist
+
+Run after changing anything under `src/tabapp/web/` (browser mode is fine:
+`python -m tabapp --browser`):
+
+- [ ] Empty state shows; "Try the sample piece" opens it.
+- [ ] The tab draws with 6 lines and 4 bars; bar 1 is 0-3-5-3 over a low F at fret 1, bar 2
+      an open C chord (x32010), the grace note is small.
+- [ ] The flagged column in bar 4 is tinted and has a mark; the Problems panel lists
+      "Held note released" and "Close call"; clicking one scrolls to and flashes the column.
+- [ ] Click the first note: the popover lists 2 or more alternatives with costs.
+- [ ] Pick string 2 fret 5: the note redraws as pinned and "Clear all pins (1)" appears.
+- [ ] Unpin from the popover; the pin disappears.
+- [ ] Set capo to 2: the string labels change (F# C# A E B F#).
+- [ ] Choose "Bass, 4 strings": 4 lines, the range hint, struck-through unplaced notes.
+      With a pin set first, the "Removed 1 pin" toast appears.
+- [ ] Switch back to Guitar.
+- [ ] Export → Text downloads (browser) or opens a Save dialog (window).
+- [ ] Resize to 900 px wide: panels become drawers, no horizontal page scrollbar.
+- [ ] Dark theme renders legibly.
+- [ ] Keyboard: Tab reaches a fret number, Enter opens the popover, Escape closes it.
+- [ ] Browser console shows no errors.

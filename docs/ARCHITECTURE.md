@@ -1,0 +1,189 @@
+# Architecture
+
+Tab Solver is two Python packages and one web page:
+
+- `tabsolver` (`src/tabsolver/`): the solver library and the `tab-solver` command line.
+  Standard library only. Knows nothing about windows, servers, scanners or project files.
+- `tabapp` (`src/tabapp/`): the desktop app around it. One `Session` object holds all
+  state; a local HTTP server and a pywebview window bridge are two doors into it.
+- The page (`src/tabapp/web/`): plain HTML, CSS and JavaScript modules, no build step, no
+  third-party code. It draws the JSON "view" it is given and sends commands back. It never
+  decides anything about the music.
+
+## Module diagram
+
+```
+                         ┌──────────────────────────── tabapp ────────────────────────────┐
+  page (web/*.js)        │                                                                │
+   api.js  fetch ───────►│ server.py ──┐                                                  │
+                         │             ├──► session.py ──► tabsolver (solve, read, write) │
+   pywebview.api ───────►│ desktop.py ─┘       │                                          │
+   (native window only)  │   (Bridge)          ├──► viewmodel.py        the score view    │
+                         │                     ├──► instrument_config.py                  │
+                         │                     ├──► project.py          .tabproj files    │
+                         │                     ├──► scan.py ──► Audiveris.exe (separate)  │
+                         │                     ├──► settings.py         settings.json     │
+                         │                     └──► resources.py        web/, samples/    │
+                         │ __main__.py: start-up, browser/window mode, self-tests         │
+                         │ applog.py: logs/app.log                                        │
+                         └────────────────────────────────────────────────────────────────┘
+  packaging/launcher.py ──► tabapp.__main__.main     (entry of the built TabSolver.exe)
+
+  tabsolver:  pitch ◄─ instrument ◄─ shapes ◄─ cost ◄─ solver ◄─ render ◄─ cli
+              score ◄─ shapes, solver, musicxml, render
+```
+
+## Module map
+
+### tabsolver
+
+| Module | Responsibility |
+| --- | --- |
+| `src/tabsolver/pitch.py` | Pitch names ↔ MIDI numbers (`parse_pitch`, `pitch_name`, `pitch_letter`; sharps only). |
+| `src/tabsolver/instrument.py` | `Instrument` (tuning, frets, capo, reach), `PRESETS`, `custom()`, and the reach geometry `fret_x`, `reach_limit`, `within_reach`. |
+| `src/tabsolver/score.py` | `Note`, `Score` (sorted notes) and `moments()`, the points in time the solver walks. |
+| `src/tabsolver/shapes.py` | `Placement`, `Shape`, `shapes_for` (every valid fingering of one moment, eight rules) and `why_unplayable`. |
+| `src/tabsolver/cost.py` | `Weights`, `shape_cost`, `move_cost`, `shift_cost`. |
+| `src/tabsolver/solver.py` | `solve()`: segments, forward/backward shortest path, `Flag`, `Alternative`, `Solution`. See [SOLVER.md](SOLVER.md). |
+| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
+| `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
+| `src/tabsolver/cli.py` | The `tab-solver` command. `main()` returns 0, or 2 on a user error. |
+
+### tabapp
+
+| Module | Responsibility |
+| --- | --- |
+| `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
+| `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution into the `score` part of the view (labels, moments, flags, titles, stats, hints). Pure function. |
+| `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation (`from_dict`), `build()` to a solver `Instrument`; `PRESET_LABELS`, `preset_list()`. |
+| `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
+| `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `run_scan` (with time limit), `kill_tree`, `progress_message`. Knows nothing about the session. |
+| `src/tabapp/server.py` | Local HTTP server: static page, JSON API (`ROUTES`), token and Host checks, `SessionError` → 400. |
+| `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose scanner, open the Audiveris page), `window_selftest`. The only module that imports `webview`, and only inside functions. |
+| `src/tabapp/__main__.py` | `python -m tabapp`: `parse_args`, `start_app`, window or browser mode, `--selftest`, `--window-selftest`. |
+| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner path, last instrument). |
+| `src/tabapp/applog.py` | `setup_logging`: one rotating `logs/app.log`. |
+| `src/tabapp/resources.py` | Paths of the files shipped in the package (`web_dir()`, `sample_path()`), also in the frozen build. |
+| `src/tabapp/web/index.html` | The page skeleton. Holds `{{TOKEN}}`, replaced by the server. |
+| `src/tabapp/web/api.js` | Every request the page makes; the token; the bridge lookup. |
+| `src/tabapp/web/app.js` | Behaviour: holds the latest view, runs commands one at a time (a queue), `render(view)` redraws everything; popover, Problems panel, scan polling, scanner dialog, export menu, drag-and-drop, toasts. |
+| `src/tabapp/web/tabview.js` | Draws the tab as SVG from `view.score` (layout only: columns, systems, fret numbers, flag marks). |
+| `src/tabapp/web/style.css` | All styles; colours are custom properties with a dark-mode set. |
+| `src/tabapp/samples/study.musicxml` | The sample piece (same file as `tests/fixtures/study.musicxml`). |
+
+### packaging
+
+| File | Responsibility |
+| --- | --- |
+| `packaging/build.ps1` | Builds `dist\TabSolver\TabSolver.exe` and runs both self-tests on it. |
+| `packaging/TabSolver.spec` | PyInstaller spec: one-folder, windowed, bundles `web/` and `samples/`, version info, icon. |
+| `packaging/launcher.py` | Entry of the exe; logs a start-up crash (or writes `TabSolver-crash.txt`). |
+| `packaging/make_icon.py` | Regenerates `packaging/icon.ico` (standard library only). |
+
+## Walk-throughs
+
+### A command from click to redraw (general shape)
+
+1. A control in `index.html` has a listener wired in `wire()` (`src/tabapp/web/app.js`).
+2. The listener calls `runCommand(task)`. Commands queue behind each other; while one runs,
+   controls that would conflict are disabled (`syncDisabled`) and after 150 ms a busy
+   indicator shows.
+3. `task` calls `post(path, body)` in `src/tabapp/web/api.js` (adds `X-App-Token`), or a
+   bridge method.
+4. `_Handler._dispatch` (`src/tabapp/server.py`) checks Host and token, finds the route in
+   `ROUTES`, reads the body and calls a `_cmd_*` method, which calls one `Session` method.
+5. The `Session` method takes the lock, computes the new state completely, swaps it in, and
+   returns `self.view()`. On failure it raises `SessionError` and nothing changes.
+6. The reply goes back to `runCommand`, which calls `applyView(view)` → `render(view)`.
+   `render` redraws header, instrument form, tab (`renderTab` in `tabview.js`), original
+   page, Problems panel, status bar and scan banner. Notices become toasts. An error keeps
+   the old view and shows the server's message in a toast.
+
+### Opening a MusicXML file from the native window
+
+| Step | Where |
+| --- | --- |
+| Click **Open…** | `openFile()` in `app.js`: `bridge()` exists, so `runCommand(() => api.open_dialog())` |
+| pywebview calls Python on a worker thread | `Bridge.open_dialog` in `desktop.py` (wrapped by `_contained`) |
+| Native dialog | `Bridge._dialog("OPEN", file_types=_OPEN_TYPES)` → `window.create_file_dialog` → `_first_path` |
+| Open | `Session.open_path(path)` (takes the lock) → `_open_file` checks the suffix → `_load_music` |
+| Read and solve, all-or-nothing | `to_plain_xml` → `work_dir/incoming.musicxml`; `list_parts`; `read_score` (part 0, octave shift from the instrument); `_timed_solve` → `solve`; then `os.replace` to `work_dir/source.musicxml` and the new `_Loaded` is stored |
+| Reply | `Session.view()` → `build_score_view`; pywebview hands the dict to JavaScript |
+| Redraw | `bridgeView(result)` (turns `{"error"}` into a thrown Error) → `applyView` → `render` |
+
+A failure at any step raises `SessionError("Cannot open <name>: <reason>")`, is logged with
+its traceback, and the old document stays open.
+
+### Pinning a note
+
+| Step | Where |
+| --- | --- |
+| Click a fret number | `attachActivation` in `tabview.js` → `openPopover(note)` in `app.js` |
+| Popover lists the note's flags and `alternatives` | `fillPopover`, `alternativeRow` (the cost text "+0.5"/"same" from `formatExtra`) |
+| Click a row | `runCommand(() => post("/api/pin", {note_id, string, fret}))` |
+| Server | `_cmd_pin` → `_json_fields("note_id", "string", "fret")` → `Session.pin` |
+| Session | `_check_pin_input` (real ints), note exists, spot in `inst.positions(pitch)`; `_resolve({...pins, id: spot})` re-solves the whole piece with the pins |
+| Redraw | `applyView` → `render`; `refreshPopover` refills the open popover from the new view |
+
+Unpin is the same path through `POST /api/unpin` → `Session.unpin`.
+
+### Scanning a PDF
+
+| Step | Thread | Where |
+| --- | --- | --- |
+| Open a `.pdf` (dialog, or upload `POST /api/open` in a browser) | pywebview worker / HTTP thread | `Session.open_path` → `_open_file` sees a suffix in `SCAN_SUFFIXES` → `_start_scan` |
+| Start | same, **lock held** | refuse if a scan is running; `find_audiveris` (else "Scanning needs the free program Audiveris…"); copy to `work_dir/scan-N/input.pdf`; build the command with `audiveris_command`; `scan.state = "running"`; start thread `scan-N` (`_scan_worker`); return the view at once |
+| Page follows the scan | browser main thread | `applyView` sees `running` → `startScanPolling` → `GET /api/scan` every second → `renderScan` updates the banner |
+| Run Audiveris | `scan-N`, **lock not held** | `run_scan`: `Popen(Audiveris -batch -transcribe -export -output <out> -- <input>)` with no console window; `on_start` → `_scan_started` stores the process (lock briefly) |
+| Progress text | `scan-output` reader thread | every output line → `_scan_output` → `progress_message` ("Reading the notes…") → `scan.message` (lock briefly) |
+| Finish | `scan-N` | wait (limit 1800 s, then `kill_tree`); collect `*.mxl/*.musicxml/*.xml` below the output folder; none → `ScanError("The scanner did not find any music…" + last output lines)` |
+| Load | `scan-N`, **lock held** | `_load_music(files[0], kind="scan", original=input.pdf)`; a notice if there are several movements; `scan.state = "idle"` (or `"error"` with the message) |
+| Page | browser main thread | the next poll sees "not running" → `getState()` → `render`; "Show scan" appears (`document.has_original`) and loads `GET /api/original` |
+
+While the scanner runs the player can keep working on the open piece; opening another file
+is allowed (the scan result replaces it when it arrives); a second scan is refused.
+`Session.close()` sets `_closed`, kills the scanner's process tree (`taskkill /T /F`,
+because `Audiveris.exe` is only a launcher for Java), joins the thread (30 s), then removes
+the work folder.
+
+### Exporting from the native window
+
+| Step | Where |
+| --- | --- |
+| **Export ▾** → choose a format | `exportAs(fmt)` in `app.js`: bridge present → `runCommand(() => api.save_dialog(fmt))` |
+| Suggested name first | `Bridge.save_dialog` → `Session.export(fmt)` (raises "Open a piece first." before any dialog) |
+| Native Save dialog | `_dialog("SAVE", save_filename=name, file_types=("Text (*.txt)", "All files (*.*)"))` |
+| Write | `Session.export_to(fmt, path)` → `_build_export` → `write_bytes` |
+| Reply | `{"saved": path}` → toast "Saved C:\…" |
+
+`_build_export`: `musicxml` runs `write_tab` on `work_dir/source.musicxml`; `text` is name,
+instrument line, `ascii_tab`, `format_flags`; `project` is `project_bytes(...)`. In a
+browser the menu sets a hidden link to `GET /api/export?format=…&token=…` and clicks it.
+
+## Threading model
+
+| Thread | Runs | Notes |
+| --- | --- | --- |
+| Main | `main()`; in window mode `webview.start()` (the GUI loop must own the main thread); in browser mode `wait_for_interrupt()` | Returns when the window closes or on Ctrl+C; then `server.stop()` and `session.close()` |
+| `tabapp-http` | `ThreadingHTTPServer.serve_forever` | One more daemon thread per request; a stalled client times out after 15 s |
+| pywebview workers | `Bridge` methods | Native dialogs block only that worker |
+| `scan-N` | `Session._scan_worker` | One at a time; daemon |
+| `scan-output` | drains the scanner's stdout | Must read to the end, or the scanner blocks on a full pipe |
+
+**The lock.** `Session._lock` is an `RLock` (re-entrant because `open_bytes` calls
+`open_path`, which calls `view`). Every public `Session` method holds it for its whole
+run, so commands from the HTTP threads and the bridge never interleave. The scan thread
+takes it only for short updates and for loading the result, never while Audiveris runs.
+`close()` and `wait_for_scan()` join the scan thread outside the lock.
+
+## Where state lives
+
+| State | Place | Lifetime |
+| --- | --- | --- |
+| Open document, solution, pins, notices, scan state | `Session` fields (`_loaded`, `_pins`, `_notices`, `_scan_state`) | One run |
+| Session work folder | `%TEMP%\tabsolver-XXXX\` (`source.musicxml`, `scan-N\`, `upload\`) | Removed by `Session.close()` |
+| Settings (scanner path, last instrument) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
+| Log | `%APPDATA%\TabSolver\logs\app.log` (1 MB, 3 old copies) | Kept |
+| Token, port | `AppServer` | One run |
+| Page state (popover, open panels, busy) | variables at the top of `app.js` | Until the page reloads; the server state is the truth |
+| Saved work | `.tabproj` files the player saves | Player's files |

@@ -1,28 +1,190 @@
-# tab-solver
+# Tab Solver
 
-Reads a MusicXML score and chooses a string and fret for every note on a fretted instrument, so the result is easy to play. It writes the same score back with `<string>` and `<fret>` added, and prints a plain-text tab and a list of problem spots.
+Tab Solver turns sheet music into tab for guitar, bass and other fretted instruments. Open
+a MusicXML file (or a scanned PDF or photo of a page) and it chooses a playable string and
+fret for every note, the way a player would: few hand jumps, comfortable stretches, held
+notes kept down. It shows the result as tab, marks the spots that are hard or impossible,
+lets you overrule any note with a click, and saves the tab as MusicXML, text or a project
+file.
 
-## Status
+It runs on Windows, on your own computer only. Nothing is sent over the internet.
 
-Solver and command line only. The web page and sheet-music scanning are still to come. The library uses the Python standard library only.
+## Starting it
 
-## Install
+**The built app.** Copy the whole `TabSolver` folder (from `dist\TabSolver\` after a build)
+anywhere you like and double-click `TabSolver.exe`. There is no installer. Keep the
+folder together: the exe needs the files next to it.
 
-Needs Python 3.10 or newer.
+The window needs Microsoft Edge WebView2, which Windows 11 already has. If the window cannot
+open, Tab Solver opens in your web browser instead (see
+[Troubleshooting](docs/TROUBLESHOOTING.md)).
+
+**From source** (Python 3.10 or newer), from this folder:
 
 ```
-pip install .
+python -m pip install -e ".[app,dev]"
+python -m tabapp
 ```
 
-To run from source without installing, from the repo root: `PYTHONPATH=src python -m tabsolver.cli ...` (Git Bash), or in Windows PowerShell `$env:PYTHONPATH = "src"` and then `python -m tabsolver.cli ...`.
+More in [Running from source](#running-from-source).
 
-## Usage
+## Opening music
+
+Click **Open…** (or drag a file onto the window), or **Try the sample piece**.
+
+| File | What happens |
+| --- | --- |
+| MusicXML: `.musicxml`, `.xml`, `.mxl` | Read straight away. Export it from MuseScore, Sibelius, Finale, Dorico and others |
+| Scan: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.bmp` | Read by the separate program Audiveris (see [Scanning](#scanning)) |
+| Project: `.tabproj` | Your saved work: the piece, instrument, part and pins |
+
+If the file has several parts (say flute and guitar), a **Part** picker appears in the
+Instrument panel. If a file cannot be read, the message says why and the previous piece stays
+open.
+
+## Reading the tab
+
+- Each horizontal line is a string. The top line is string 1, the highest-sounding string
+  (high E on a guitar). The letters on the left are the strings' notes (with the capo).
+- A number is the fret to press, counted from the capo; `0` is the open string. Hover a
+  number to see the note name and the finger (1 index … 4 little finger).
+- Columns are spaced by time; small numbers are grace notes; bar lines and bar numbers are
+  as in the score.
+- A note that cannot be placed anywhere is shown above the strings as its name, struck
+  through. It stays in the piece without tab. Nothing is ever left out or moved to another
+  octave to make things fit.
+
+**Problems** (right-hand panel, and marks in the tab):
+
+| Mark | Meaning |
+| --- | --- |
+| Red-tinted column with a small triangle | Something there cannot be played as written. The reason: **Out of range** (no string reaches that pitch), **Same string** (two notes only fit on one string), **Too many fingers**, **Too wide** (further apart than your hand reaches) or **Held note released** (a note still ringing has to be let go to play the next one; the new note is placed) |
+| Short line under a column | **Close call**: another string/fret is almost as good. Worth a look |
+
+Click a problem to jump to it. If most notes are out of range, a hint suggests changing the
+**Octave** setting or the instrument.
+
+The status bar shows how many notes were placed, the total "cost" (lower is easier to play)
+and how long solving took.
+
+## Changing a note (pins)
+
+Click a fret number. A small window lists every place that note can be played, each with
+how much harder the whole piece would become ("+0.5"; "same" when it makes no real
+difference). Click one to **pin** the note there: the rest of the piece is worked out again
+around it. Pinned notes have a small dot.
+
+To undo, click the note and choose **Unpin**, or **Clear all pins** in the Instrument panel.
+A pinned note's list shows only its pin; unpin it to see the other places again.
+
+Changing the instrument, capo, reach or octave keeps the pins that still make sense and
+removes the others with a message. Changing the part removes all pins.
+
+## Instrument, capo and reach
+
+The **Instrument** panel (left):
+
+| Setting | Meaning |
+| --- | --- |
+| Instrument | Guitar; Guitar, drop D; 7-string guitar; Bass, 4 strings; Bass, 5 strings; or Custom tuning |
+| Tuning | For Custom tuning: note names from the lowest string to the highest, e.g. `D2 A2 D3 G3 A3 D4` |
+| Frets | Highest fret on your neck |
+| Capo | Capo fret (0 = none). Tab numbers are then counted from the capo |
+| Reach, no barre / Reach, with barre | How far your hand stretches (below) |
+| Octave | Auto, or move the written notes up or down. Guitar and bass music is written an octave above where it sounds; Auto handles that. Use this if everything comes out too high or out of range |
+| Part | Which part of the file to show (only when there are several) |
+
+Every change is applied at once and remembered for next time.
+
+**Measuring your two reach numbers** (they describe your hand, not the instrument):
+
+1. Put your index finger on fret 1, normally (no barre). Stretch your little finger along
+   the same string as far as is comfortable. The fret under it is **Reach, no barre**
+   (default 5 on guitar, 4 on bass).
+2. Do the same with the index finger flat across all strings, as in an F barre chord. That
+   fret is **Reach, with barre** (default 4 on guitar, 3 on bass).
+
+Higher numbers allow wider stretches. Frets get narrower up the neck, so the same hand
+reaches further in frets there; Tab Solver accounts for that.
+
+**Custom tuning note:** with Custom tuning and Octave on Auto, a file without octave
+information is read *as written*, which for guitar music is an octave too high (notes land
+around the 12th fret). Set **Octave** to "Down 1 octave" in that case.
+
+## Scanning
+
+Scans are read by **Audiveris**, a free program you install separately (it is large and has
+its own licence, so it is not included).
+
+1. Download the Windows installer from <https://github.com/Audiveris/audiveris/releases/latest>
+   (the **Scanner…** dialog, at the bottom of the Instrument panel, has a "Get Audiveris"
+   link to that page) and install it with the default settings.
+2. Open a PDF or image in Tab Solver. A banner shows progress ("Finding the staves…",
+   "Reading the notes…"). A one-page scan takes roughly 15 seconds to a minute.
+3. When it finishes, the tab appears. **Show scan** puts the original page next to it.
+
+Tab Solver finds Audiveris in the usual install folders. If you installed it elsewhere,
+open **Scanner…** → **Choose location…** and pick `Audiveris.exe` (only in the app window;
+in a browser, set the environment variable `AUDIVERIS_EXE` to its full path).
+
+Scanners make mistakes. Tab Solver does not edit notes: export **MusicXML**, fix the notes in
+a notation program such as MuseScore, and open the fixed file. Clean, straight, printed
+pages scan best; handwriting does not work.
+
+## Saving your work
+
+**Export ▾** in the top bar:
+
+| Choice | File | Use |
+| --- | --- | --- |
+| MusicXML | `<name>.tab.musicxml` | The score with string and fret numbers added; opens in MuseScore, Guitar Pro and others as tab |
+| Text | `<name>.tab.txt` | Plain-text tab plus the list of problems, for printing or pasting |
+| Project | `<name>.tabproj` | Everything (piece, instrument, part, pins) to continue later; open it with **Open…** |
+
+In the app window you choose where to save; in a browser the file goes to Downloads.
+
+## Where settings and logs live
+
+| What | Where |
+| --- | --- |
+| Settings (last instrument, scanner location) | `%APPDATA%\TabSolver\settings.json` |
+| Log (every error, with details) | `%APPDATA%\TabSolver\logs\app.log` (plus up to 3 older ones, `app.log.1`…) |
+| Temporary copies of open files | a `tabsolver-…` folder in `%TEMP%`, removed when the app closes |
+
+Type `%APPDATA%\TabSolver` into the File Explorer address bar to get there. Deleting
+`settings.json` resets the settings. If the settings file is damaged it is renamed
+`settings.json.bad` and defaults are used.
+
+## Running from source
+
+Python 3.10 or newer. Either install once:
 
 ```
-tab-solver tests/fixtures/study.musicxml
+python -m pip install -e ".[app,dev]"
 ```
 
-prints (the fixture is a short study with a chord, a tie, a grace note and a deliberately impossible bar):
+or skip installing and set the path in each terminal: Git Bash `PYTHONPATH=src python -m tabapp`,
+PowerShell `$env:PYTHONPATH = "src"` and then `python -m tabapp`.
+
+```
+python -m tabapp
+python -m tabapp tests/fixtures/study.musicxml
+python -m tabapp --browser
+python -m pytest
+```
+
+All start-up options, building `TabSolver.exe` and how to change the code are in
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## The `tab-solver` command line
+
+The solver also works without the app: it reads a MusicXML file, prints text tab and the
+problems, and writes the score back with string and fret numbers. Real run on the sample
+piece:
+
+```
+PYTHONPATH=src python -m tabsolver.cli tests/fixtures/study.musicxml -o "$TEMP/study.tab.musicxml"
+```
 
 ```
 guitar: E2 A2 D3 G3 B3 E4
@@ -36,12 +198,14 @@ E|1-----------|------|------|1-----|
 
 bar 4, beat 3: cannot be played: F would have to be let go to play B
 bar 4, beat 3: close call: B on string 1 fret 7; also string 2 fret 12 (+0.5)
-Wrote study.tab.musicxml
+Wrote C:\Users\<you>\AppData\Local\Temp\study.tab.musicxml
 ```
 
-The tab lists strings top to bottom as string 1, 2, ... (on guitar, high E on top). A `!` under a column marks a moment that cannot be played. The output file defaults to the input name with its suffix replaced by `.tab.musicxml`. The exit code is 0 when a file was written (even with flags) and 2 on an error.
+(The user name in the last line is shortened; everything else is exactly as printed.)
 
-## Options
+A `!` marks a column with a "cannot be played" flag (here the held low F has to be let go;
+the B itself is placed). Exit code 0 when a file was written (even with problems), 2 on an
+error. After `pip install -e .` the same command is `tab-solver`:
 
 ```
 tab-solver INPUT [-o OUTPUT] [--instrument NAME] [--tuning "E2 A2 D3 G3 B3 E4"]
@@ -49,22 +213,19 @@ tab-solver INPUT [-o OUTPUT] [--instrument NAME] [--tuning "E2 A2 D3 G3 B3 E4"]
            [--octave-shift N] [--part N] [--pin ID:STRING:FRET]...
 ```
 
-- `--instrument` picks a preset (default `guitar`). `--tuning` builds a custom instrument instead, highest string first; the two cannot be combined.
-- `--frets`, `--capo`, `--open-reach`, `--barre-reach` override the chosen instrument. Fret numbers in the output are relative to the capo.
-- `--octave-shift N` adds N octaves to the written pitches. Without it, a `<transpose>` in the file is used, then a clef octave change, then the instrument's own shift (guitar and bass sound an octave below written).
-- `--part N` selects a part, counting from 0.
-- `--pin ID:STRING:FRET` forces a note onto a string and fret. `ID` is the note's index among the part's pitched notes in file order, counting from 0. Repeat the option for more pins.
+| Option | Meaning |
+| --- | --- |
+| `-o` | Output file (default: input name with `.tab.musicxml`) |
+| `--instrument` | Preset (default `guitar`): `guitar`, `guitar-drop-d`, `guitar-7`, `bass-4`, `bass-5` |
+| `--tuning` | Custom tuning, lowest string first; cannot be combined with `--instrument` |
+| `--frets`, `--capo`, `--open-reach`, `--barre-reach` | Override the instrument |
+| `--octave-shift` | Octaves added to written notes (otherwise: the file's transposition, then a clef octave mark, then the instrument's default) |
+| `--part` | Part number, counting from 0 |
+| `--pin` | `ID:STRING:FRET` forces a note; ID is the note's position among the part's notes (rests excluded), from 0. Repeatable |
 
-## Measuring the two reach numbers
+Presets:
 
-Both are absolute frets (the capo counts) and describe your hand, not the guitar:
-
-- `--open-reach`: put your index finger on fret 1, without a barre, and stretch your pinky as far as is comfortable. The fret under the pinky is the number (default 5).
-- `--barre-reach`: do the same with the index finger flat across all strings, as in a barre chord (default 4).
-
-## Instrument presets
-
-| Name | Tuning (string 6 or lowest first) | Frets | Open reach | Barre reach |
+| Name | Tuning (lowest string first) | Frets | Reach, no barre | Reach, barre |
 | --- | --- | --- | --- | --- |
 | `guitar` | E2 A2 D3 G3 B3 E4 | 19 | 5 | 4 |
 | `guitar-drop-d` | D2 A2 D3 G3 B3 E4 | 19 | 5 | 4 |
@@ -72,10 +233,32 @@ Both are absolute frets (the capo counts) and describe your hand, not the guitar
 | `bass-4` | E1 A1 D2 G2 | 20 | 4 | 3 |
 | `bass-5` | B0 E1 A1 D2 G2 | 20 | 4 | 3 |
 
-## Flags
+## What has been checked
 
-- `cannot be played`: the notes at that moment cannot be placed. The note stays in the score without tab and nothing is moved or dropped. The reason is one of: outside the instrument's range, only possible on the same string, needs more than four fingers, too far apart for the hand, or a held note would have to be let go.
-- `close call`: the chosen spot is only slightly better than another. The message names the alternative and how much worse it scores.
+| Check | Result |
+| --- | --- |
+| Automated tests (`python -m pytest`) | 875 passed, 1 opt-in test deselected (about 80 s) |
+| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly) |
+| Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |
+| Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23 MB) |
+| The page, walked through by hand in a browser | Done (sample, pins, capo, bass, export, narrow window, dark mode) |
+
+**Not yet tried by hand:** clicking the native Open, Save and "Choose location…" dialogs in
+the real window (only simulated in tests), and scanning real printed pages beyond the one
+synthetic page. Expect rough edges there, and see
+[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) if something goes wrong.
+
+## More documentation
+
+| Document | For |
+| --- | --- |
+| [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) | Something does not work |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Setup, tests, building, how to change things |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the code fits together |
+| [docs/SOLVER.md](docs/SOLVER.md) | How strings and frets are chosen |
+| [docs/API.md](docs/API.md) | The page ↔ Python interface and the project file format |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Why things are the way they are |
+| [docs/OPEN-ITEMS.md](docs/OPEN-ITEMS.md) | Known issues and the to-do list |
 
 ## Licence
 
