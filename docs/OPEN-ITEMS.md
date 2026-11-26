@@ -43,6 +43,7 @@ why it matters. Remove a line when it is done.
 
 ## MuseScore hand-off (`src/tabapp/musescore.py`, "Editing in MuseScore" in `session.py`)
 
+- **An unexpected error while loading changes reaches the caller raw** — `Session.load_external_edit` catches only `MuseScoreError` around the conversion; any other exception leaves the hand-off open (nothing sticks) but is not turned into a plain `SessionError`. Wrap it as `start_external_edit` does.
 - **MuseScore may re-notate rhythms and voices** — a round trip of the study keeps every pitch, but MuseScore can rewrite voices, rests or tied notes, so note ids (and the page's selection) may shift even where the player changed nothing. Pins are cleared anyway (M3); its layout changes are irrelevant (the app ignores layout).
 - **Pins are allowed while MuseScore has the piece, and are cleared by the next load** — M10 keeps pins usable during a hand-off; a load clears them (M3) with a notice. Carrying pins across a load needs note matching.
 - **A forced kill of Tab Solver can take MuseScore with it** — `launch` starts it detached, but it is still a child in Windows' process tree, so `taskkill /T` on Tab Solver (as in the self-test scripts) ends it too. A normal close never does (M4).
@@ -104,6 +105,8 @@ why it matters. Remove a line when it is done.
 
 ## Tests (`tests/`)
 
+- **Two timing-dependent hand-off tests** — `test_a_scan_finishing_during_start` and `test_a_scan_finishing_during_load` (`tests/app/test_session_external.py`) rely on the fake scan finishing inside a 2-second delayed conversion; on a slow machine the order can flip. Hold the conversion with an event until the scan has finished.
+- **Weak page checks for the correction lock and the one-dialog rule** — the asset tests only look for words in the JavaScript functions (`tests/app/test_session_external.py`, `tests/app/test_web_assets.py`); a browser-driven test would pin the behaviour.
 - **Suite time** — about 50 s after the server poll interval was shortened (it was 87 s); the scan tests are now the slowest (`python -m pytest --durations=15`).
 - **Regex gaps in the page asset tests** — `tests/app/test_web_assets.py` checks HTML and JS with regular expressions (attribute order, one tag per match); a reformatted file can slip past or fail them without a real change.
 - **Possible flake**: `test_stalled_client_times_out_and_does_not_block_others` (`tests/app/test_server.py`) relies on `threading.active_count`; the close-versus-start scan race tests are not deterministic; two parallel scan requests are untested.
