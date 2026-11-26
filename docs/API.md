@@ -449,7 +449,7 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `presets` | list | The built-in instruments for the picker |
 | `score` | object or null | The solved piece; `null` when nothing is open |
 | `pins` | object | Note id (as a string) → `[string, fret]`, e.g. `{"0": [2, 5]}` |
-| `notices` | list of strings | One-time messages (e.g. `Removed 1 pin that no longer fits.`; after a scan: several movements, skipped pages, a small picture, staves without a clef). Returned once, then cleared |
+| `notices` | list of strings | One-time messages (e.g. `Removed 1 pin that no longer fits.`; after a scan: several movements, skipped pages, a small picture, staves without a clef, bars the scanner lost). Returned once, then cleared |
 | `scan` | object | State of the background scan |
 | `scanner` | object | Where Audiveris is |
 | `display` | object | How the piece is shown (the player's choice, saved in `settings.json`) |
@@ -669,7 +669,7 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 | Key | Meaning |
 | --- | --- |
 | `scan.state` | `"idle"`, `"running"` or `"error"` |
-| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`); the error text on error. An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
+| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`; it starts with `Second try, for a curved page. ` while a page that bends is read a second time); the error text on error. An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
 | `scan.file` | Display name of the file being scanned |
 
 ### scanner

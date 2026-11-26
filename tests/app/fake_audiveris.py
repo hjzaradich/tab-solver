@@ -1,8 +1,14 @@
 """A stand-in for Audiveris used by the scan tests: ``python fake_audiveris.py -output <dir> -- <input>``.
 
 Other options Audiveris takes (``-batch``, ``-transcribe``, ``-export``,
-``-constant KEY=VALUE``) are accepted and ignored; ``-sheets N ...`` is read by the
-``preview`` mode only. The input file is never read; its stem picks the behaviour:
+``-constant KEY=VALUE``) are accepted and ignored, except that a ``-constant`` naming
+``maxSlopeDiff`` marks the run as the second, "curved page" reading; ``-sheets N ...``
+is read by the ``preview`` mode only. The input file is never read; its stem picks the
+behaviour:
+- contains ``previewcurved``: as ``preview`` below, but a curved-page reading of the
+  picture itself with ``-sheets 1`` succeeds: it prints the two-sheet line and the
+  scale, no clef warning, writes ``<dir>/<stem>.mxl`` and exits 0 (any other
+  ``-sheets`` prints ``fake: no such sheet`` and exits 1);
 - contains ``preview``: like the owner's phone photo with a hidden second picture.
   For an input that is not an ``.omr`` book it prints a two-sheet book whose sheet 2
   is "flagged as invalid" (with a small interline, three staves without a clef and a
@@ -10,6 +16,11 @@ Other options Audiveris takes (``-batch``, ``-transcribe``, ``-export``,
   ``.omr`` input with ``-sheets 1`` it prints an "exported to" line, writes
   ``<dir>/<stem>.mxl`` and exits 0; with any other ``-sheets`` it prints
   ``fake: no such sheet`` and exits 1;
+- contains ``curved`` (without ``preview``): a page whose staves bend. A normal reading
+  prints two "no recognized header clef" warnings and writes ``<dir>/<stem>/<stem>.mxl``;
+  a curved-page reading prints none and writes the same file, except that
+  ``curvedsame`` prints the two warnings again and ``curvedbroken`` exits 1 writing nothing;
+- contains ``lost``: prints an "Error visiting Measure{#5}" warning, then behaves normally;
 - contains ``nostaff``: prints "No regularly spaced lines found" with a stack trace,
   exits 1 and writes nothing (no ``.omr`` either);
 - contains ``fail``: exits 1 and writes nothing;
@@ -58,9 +69,27 @@ def sheets(argv: list[str]) -> list[str]:
     return values
 
 
+def curved_reading(argv: list[str]) -> bool:
+    """Whether this run is the second, "curved page" reading."""
+    return any("maxSlopeDiff" in arg for arg in argv)
+
+
+def clef_warnings(count: int) -> None:
+    for n in range(1, count + 1):
+        print(f"WARN  [x#1]  ClefBuilder 300  | Staff#{n} no recognized header clef.", flush=True)
+
+
 def preview(argv: list[str], src: Path, out_dir: Path) -> int:
-    """The ``preview`` mode (see the module docstring)."""
+    """The ``preview`` and ``previewcurved`` modes (see the module docstring)."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    if src.suffix != ".omr" and "curved" in src.stem and curved_reading(argv):
+        if sheets(argv) != ["1"]:
+            print("fake: no such sheet", flush=True)
+            return 1
+        print(f"INFO  [x]  Book 560  | 2 sheets in {src}", flush=True)
+        print("INFO  [x#1]  ScaleBuilder 230  | Scale{ interline(10,11,12) line(1,2,4) beam(9)}", flush=True)
+        write_mxl(out_dir / f"{src.stem}.mxl")
+        return 0
     if src.suffix == ".omr":
         if sheets(argv) != ["1"]:
             print("fake: no such sheet", flush=True)
@@ -71,8 +100,7 @@ def preview(argv: list[str], src: Path, out_dir: Path) -> int:
         return 0
     print(f"INFO  [x]  Book 560  | 2 sheets in {src}", flush=True)
     print("INFO  [x#1]  ScaleBuilder 230  | Scale{ interline(10,11,12) line(1,2,4) beam(9)}", flush=True)
-    for n in (1, 2, 3):
-        print(f"WARN  [x#1]  ClefBuilder 300  | Staff#{n} no recognized header clef.", flush=True)
+    clef_warnings(3)
     print("WARN  [x#2]  SheetStub 700  | Sheet x#2 flagged as invalid.", flush=True)
     for line in STACK:
         print(line, flush=True)
@@ -88,6 +116,14 @@ def main(argv: list[str]) -> int:
     code = 0
     if "preview" in stem:
         code = preview(argv, src, out_dir)
+    elif "curved" in stem:
+        again = curved_reading(argv)
+        if not again or "same" in stem:
+            clef_warnings(2)
+        if again and "broken" in stem:
+            code = 1
+        else:
+            write_mxl(out_dir / stem / f"{stem}.mxl")
     elif "nostaff" in stem:
         print("WARN  [x]  StepException 40  | StepException: No regularly spaced lines found", flush=True)
         for line in STACK:
@@ -100,6 +136,8 @@ def main(argv: list[str]) -> int:
     else:
         if "slow" in stem:
             time.sleep(30)
+        if "lost" in stem:
+            print("WARN  [x]  PartwiseBuilder 2229 | Error visiting Measure{#5} in {Page#1.1}", flush=True)
         if "two" in stem:
             for n in (1, 2):
                 write_mxl(out_dir / stem / f"{stem}.mvt{n}.mxl")

@@ -142,6 +142,23 @@ what it noticed in Audiveris' log:
   staff can be wrong (usually because the picture is small, blurred or curved at the left).
 - **"N pages had no readable music and were skipped."** Those pages or hidden pictures had
   no staves; the rest was read.
+- **"The scanner could not write out bar N, so it is missing here."** Audiveris read the bar
+  but failed while writing it (a fault inside Audiveris); the bars after it keep their
+  numbers. Add the notes by hand, or use **Edit in MuseScore…**.
+
+### The left part of every row is missing from a scan
+
+- **Cause:** in a photo of an open book the staff lines bend near the spine. Audiveris then
+  follows each line only from where it becomes straight, so the clef, the key signature and
+  the first notes of every row are lost (and "could not read the clef" is reported).
+- **What Tab Solver does:** when a first reading misses a clef it reads the page a second
+  time with looser staff-line settings (the banner says "Second try, for a curved page.")
+  and keeps that result when it finds more clefs. This doubles the scan time for such
+  pages; flat scans are read once, with Audiveris' normal settings. `app.log` says which
+  reading was used ("using the second reading" / "the second reading was no better").
+- **If rows are still cut:** the bend is too strong. Press the book flat, photograph from
+  further away and zoom in, or scan the page. The settings are `CURVED_PAGE` in
+  `src/tabapp/scan.py`.
 
 **Fix:** lay the page flat and photograph it straight on, filling the frame, in good even
 light; better, use a phone scanning app or a flatbed scanner at 300 dpi. A PDF or MusicXML

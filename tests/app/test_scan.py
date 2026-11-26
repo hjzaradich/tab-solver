@@ -55,12 +55,31 @@ def test_constants():
 
 
 NO_SPLIT = "org.audiveris.omr.sheet.ProcessingSwitches.indentations=false"
+NO_HAIRPINS = ["-constant", "org.audiveris.omr.sheet.curve.WedgesBuilder.minLengthLow=1000",
+               "-constant", "org.audiveris.omr.sheet.curve.WedgesBuilder.minLengthHigh=1000"]
+CURVED = ["-constant", "org.audiveris.omr.sheet.grid.LinesRetriever.maxSlopeDiff=0.3",
+          "-constant", "org.audiveris.omr.sheet.grid.LinesRetriever.maxFilamentRotation=0.5",
+          "-constant", "org.audiveris.omr.sheet.grid.StaffProjector.gapThreshold=1.2"]
 
 
 def test_command_shape():
-    # Movement splitting is off, or two movements overwrite each other's file.
+    # Movement splitting is off, or two movements overwrite each other's file; hairpins are
+    # not looked for, or one of them can make Audiveris leave a whole bar out of its result.
     assert audiveris_command(Path("A.exe"), Path("in.pdf"), Path("out")) == [
-        "A.exe", "-batch", "-transcribe", "-export", "-output", "out", "-constant", NO_SPLIT, "--", "in.pdf"]
+        "A.exe", "-batch", "-transcribe", "-export", "-output", "out", "-constant", NO_SPLIT, *NO_HAIRPINS,
+        "--", "in.pdf"]
+
+
+def test_curved_page_command_shape():
+    assert audiveris_command(Path("A.exe"), Path("in.jpg"), Path("again"), curved=True) == [
+        "A.exe", "-batch", "-transcribe", "-export", "-output", "again", "-constant", NO_SPLIT, *NO_HAIRPINS,
+        *CURVED, "--", "in.jpg"]
+
+
+def test_command_for_some_sheets_only():
+    assert audiveris_command(Path("A.exe"), Path("in.jpg"), Path("again"), curved=True, sheets=(1, 3)) == [
+        "A.exe", "-batch", "-transcribe", "-export", "-output", "again", "-sheets", "1", "3",
+        "-constant", NO_SPLIT, *NO_HAIRPINS, *CURVED, "--", "in.jpg"]
 
 
 def test_export_command_shape():
@@ -411,6 +430,18 @@ def test_read_scan_output_of_a_single_sheet():
     assert report.valid_sheets == ()
 
 
+def test_read_scan_output_names_the_bars_the_export_lost():
+    # Real Audiveris 5.11 lines: an error inside its export leaves the whole bar out of the file.
+    lines = ["INFO  [input]           PartwiseBuilder 2707 | Exporting sheet(s): [#1]",
+             "WARN  [input]           PartwiseBuilder 2229 | Error visiting Measure{#12} in {Page#1.1}",
+             'java.lang.NullPointerException: Cannot invoke "org.audiveris.omr.math.Rational.compareTo('
+             'org.audiveris.omr.math.Rational)" because "w1.timeOffset" is null',
+             "WARN  [input]           PartwiseBuilder 2229 | Error visiting Measure{#5} in {Page#1.1}",
+             "WARN  [input]           PartwiseBuilder 2229 | Error visiting Measure{#5} in {Page#1.1}"]
+    assert read_scan_output(lines).lost_measures == (5, 12)
+    assert read_scan_output(REAL_PHOTO_LINES).lost_measures == ()
+
+
 def test_valid_sheets_leave_out_every_invalid_one():
     lines = ["INFO  [b]  Book 560  | 5 sheets in b.pdf",
              "WARN  [b#4]  SheetStub 700  | Sheet b#4 flagged as invalid.",
@@ -491,3 +522,108 @@ def test_other_failures_are_not_salvaged(tmp_path, stem, text):
         transcribe(cmd(tmp_path / f"{stem}.pdf", out), lambda book, sheets: calls.append(book) or ["x"], out,
                    timeout=1 if stem == "slow" else 60)
     assert calls == []
+
+
+def test_a_bar_lost_by_the_salvage_run_is_reported(tmp_path):
+    out = tmp_path / "o"
+    code = f"""
+        from pathlib import Path
+        print("WARN  [x]  PartwiseBuilder 2229 | Error visiting Measure{{#7}} in {{Page#1.1}}")
+        Path({str(out)!r}, "preview.mxl").write_text("x")
+        """
+    result = transcribe(cmd(tmp_path / "preview.jpg", out), lambda book, sheets: python(code), out)
+    assert result.skipped_sheets == (2,) and result.report.lost_measures == (7,)
+    assert result.report.clefless_staves == 3  # still the first run's findings
+
+
+# --- Transcribing a curved page: the second reading ---
+
+def again_cmd(src, seen=None):
+    """A second-reading command builder for the fake engine: ``(folder, sheets) -> command``."""
+    def build(folder, sheets):
+        if seen is not None:
+            seen.append((folder, tuple(sheets)))
+        chosen = ["-sheets", *map(str, sheets)] if sheets else []
+        return [*FAKE, "-output", str(folder), *chosen, *CURVED, "--", str(src)]
+    return build
+
+
+def no_export(book, sheets):
+    raise AssertionError("the salvage run must not be needed")
+
+
+def test_a_curved_page_is_read_a_second_time(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "curved.jpg"
+    started, seen, retried = [], [], []
+    result = transcribe(cmd(src, out), no_export, out, retry_command=again_cmd(src, seen),
+                        on_start=started.append, on_retry=lambda: retried.append(len(started)))
+    again = tmp_path / "o-curved"
+    assert seen == [(again, ())]  # its own folder, next to the first one; every sheet
+    assert result.files == [again / "curved" / "curved.mxl"]
+    assert result.report.clefless_staves == 0 and result.skipped_sheets == ()
+    assert len(started) == 2 and retried == [1]  # told after the first run, before the second
+
+
+def test_second_reading_output_reaches_the_caller(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "curved.jpg"
+    lines = []
+    transcribe(cmd(src, out), no_export, out, retry_command=again_cmd(src), on_output=lines.append)
+    assert lines == ["fake: start", "WARN  [x#1]  ClefBuilder 300  | Staff#1 no recognized header clef.",
+                     "WARN  [x#1]  ClefBuilder 300  | Staff#2 no recognized header clef.", "fake: done",
+                     "fake: start", "fake: done"]
+
+
+@pytest.mark.parametrize("stem", ["curvedsame", "curvedbroken"])
+def test_the_first_reading_is_kept_when_the_second_is_no_better(tmp_path, stem):
+    out, src = tmp_path / "o", tmp_path / f"{stem}.jpg"
+    started = []
+    result = transcribe(cmd(src, out), no_export, out, retry_command=again_cmd(src), on_start=started.append)
+    assert result.files == [out / stem / f"{stem}.mxl"]
+    assert result.report.clefless_staves == 2 and len(started) == 2
+
+
+def test_no_second_reading_when_every_clef_was_read(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "page.pdf"
+    seen, retried = [], []
+    result = transcribe(cmd(src, out), no_export, out, retry_command=again_cmd(src, seen),
+                        on_retry=lambda: retried.append(1))
+    assert seen == [] and retried == [] and result.files == [out / "page" / "page.mxl"]
+
+
+def test_a_curved_photo_with_a_hidden_preview_needs_no_salvage_run(tmp_path):
+    # The second reading is given the good sheets only, so the picture without music
+    # cannot spoil it and the export-only run is never needed.
+    out, src = tmp_path / "o", tmp_path / "previewcurved.jpg"
+    started, seen = [], []
+    result = transcribe(cmd(src, out), no_export, out, retry_command=again_cmd(src, seen),
+                        on_start=started.append)
+    again = tmp_path / "o-curved"
+    assert seen == [(again, (1,))]
+    assert result.files == [again / "previewcurved.mxl"]
+    assert result.skipped_sheets == (2,) and result.report.clefless_staves == 0
+    assert result.report.interline == 11 and len(started) == 2
+
+
+def test_the_salvage_run_follows_a_second_reading_that_failed(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "preview.jpg"
+    started = []
+    result = transcribe(cmd(src, out), export_cmd(out), out, retry_command=again_cmd(src),
+                        on_start=started.append)
+    assert result.files == [out / "preview.mxl"] and result.skipped_sheets == (2,)
+    assert result.report.clefless_staves == 3 and len(started) == 3
+
+
+def test_nothing_to_salvage_is_still_the_first_error_after_a_second_reading(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "preview.jpg"
+    bad_export = lambda book, sheets: export_cmd(out)(book, [2])  # noqa: E731 - the fake refuses sheet 2
+    with pytest.raises(ScanError) as e:
+        transcribe(cmd(src, out), bad_export, out, retry_command=again_cmd(src))
+    assert str(e.value).startswith("The scanner did not find any music in this file.")
+    assert "no such sheet" not in str(e.value)
+
+
+def test_a_second_reading_that_takes_too_long_keeps_the_first(tmp_path):
+    out, src = tmp_path / "o", tmp_path / "curved.jpg"
+    sleeper = lambda folder, sheets: python("import time; time.sleep(30)")  # noqa: E731
+    result = transcribe(cmd(src, out), no_export, out, retry_command=sleeper, timeout=3)
+    assert result.files == [out / "curved" / "curved.mxl"] and result.report.clefless_staves == 2

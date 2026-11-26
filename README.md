@@ -206,7 +206,9 @@ pages scan best; handwriting does not work.
 A phone photo works only when the page is flat, straight-on and fills the picture; a
 flatbed or phone scanning app at 300 dpi is much better. After a scan Tab Solver says when
 the picture was too small, when clefs could not be read, or when pages without music were
-skipped (see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)).
+skipped (see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)). A page that bends, as in a
+photo of an open book, is read a second time with looser settings ("Second try, for a curved
+page."), which takes about twice as long.
 
 ## Saving your work
 

@@ -147,7 +147,8 @@ To release a new version: change `__version__` in `src/tabapp/__init__.py` and `
   point into `tmp_path`, and no test can open a real window. Tests never write outside
   `tmp_path`.
 - Scans are tested with `tests/app/fake_audiveris.py` (behaviour chosen by the input file
-  name: `fail`, `empty`, `slow`, `two`, `preview` for the salvage run, `nostaff`), passed
+  name: `fail`, `empty`, `slow`, `two`, `preview` for the salvage run, `nostaff`, `curved…` for
+  the second reading of a page that bends, `lost` for a bar Audiveris drops), passed
   as `Session(scan_command=..., scan_export_command=...)`.
 - The MuseScore hand-off is tested with `tests/app/fake_musescore.py`, passed as
   `Session(musescore_convert_command=..., musescore_open_command=...)` with
@@ -357,9 +358,11 @@ The engine is a command line that turns a page into MusicXML files in a folder.
    `*.mxl/*.musicxml/*.xml` below `out_dir`, applies the time limit and kills the process
    tree. Adapt `progress_message` (it reads Audiveris "StepMonitoring" lines) or return
    `None` to keep the text.
-   The salvage run in `transcribe` is Audiveris-specific (it reads Audiveris' log and its
-   `.omr` book); another engine simply never triggers it.
-2. `src/tabapp/session.py`: `Session(scan_command=...)` already accepts the command builder.
+   The second reading and the salvage run in `transcribe` are Audiveris-specific (they read
+   Audiveris' log, its `.omr` book and use its `-constant` options); another engine simply
+   never triggers them.
+2. `src/tabapp/session.py`: `Session(scan_command=...)` already accepts the command builder
+   (it must take `curved=` and `sheets=` keywords, as `audiveris_command` does).
    Choosing the engine means changing `_start_scan` (which calls `find_audiveris`) and the
    `scanner` part of `view()` (`AUDIVERIS_URL`, `_NO_SCANNER`), plus `Settings` if the
    location must be remembered.

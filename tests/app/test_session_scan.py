@@ -26,10 +26,17 @@ def scanning():
     """A session whose scanner is the fake engine; closing it kills any scan still running."""
     mode["stem"] = "page"
     s = Session(settings=Settings(audiveris_path=sys.executable),
-                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", mode["stem"] + src.suffix],
+                scan_command=lambda exe, src, out, **how: fake_scan(mode["stem"] + src.suffix, out, **how),
                 scan_export_command=fake_export)
     yield s
     s.close()
+
+
+def fake_scan(name, out, *, curved=False, sheets=()):
+    """A scan command for the fake engine, taking the same options as ``audiveris_command``."""
+    chosen = ["-sheets", *map(str, sheets)] if sheets else []
+    again = ["-constant", "org.audiveris.omr.sheet.grid.LinesRetriever.maxSlopeDiff=0.3"] if curved else []
+    return [*FAKE, "-output", str(out), *chosen, *again, "--", name]
 
 
 def fake_export(exe, book, out, sheets):
@@ -243,7 +250,7 @@ def test_unreadable_scan_result_is_a_scan_error(scan, scanning, monkeypatch, cap
 
 
 def test_scanner_that_cannot_start(scanning, monkeypatch, tmp_path):
-    scanning._scan_command = lambda exe, src, out: [str(tmp_path / "nope.exe")]
+    scanning._scan_command = lambda exe, src, out, **how: [str(tmp_path / "nope.exe")]
     scanning.open_bytes("page.pdf", b"x")
     scanning.wait_for_scan(30)
     status = scanning.scan_status()
@@ -346,7 +353,7 @@ def test_progress_text_from_scanner_output(tmp_path):
     line = "INFO  [page]            StepMonitoring 98   | HEADS"
     code = f"import time; print({line!r}, flush=True); print('INFO  [p]  Other 1  | x', flush=True); time.sleep(30)"
     s = Session(settings=Settings(audiveris_path=sys.executable),
-                scan_command=lambda exe, src, out: [sys.executable, "-c", code])
+                scan_command=lambda exe, src, out, **how: [sys.executable, "-c", code])
     try:
         s.open_bytes("page.pdf", b"x")
         assert wait_until(lambda: s.scan_status()["message"] == "Reading the notes…")
@@ -433,9 +440,9 @@ def test_configured_scanner_is_used(tmp_path):
     exe.write_text("", encoding="utf-8")
     seen = []
 
-    def command(exe_path, src, out):
+    def command(exe_path, src, out, **how):
         seen.append(exe_path)
-        return [*FAKE, "-output", str(out), "--", "page" + src.suffix]
+        return fake_scan("page" + src.suffix, out, **how)
 
     s = Session(scan_command=command)
     try:
@@ -485,7 +492,7 @@ def test_scan_that_cannot_start_leaves_the_state_idle(scanning, monkeypatch, tmp
     assert not (scanning._work_dir / "scan-1").exists()
     assert state(scanning.view()) == before
     monkeypatch.undo()
-    scanning._scan_command = lambda exe, src, out: [*FAKE, "-output", str(out), "--", "page" + src.suffix]
+    scanning._scan_command = lambda exe, src, out, **how: fake_scan("page" + src.suffix, out, **how)
     scanning.open_bytes("page.pdf", b"x")  # the next scan works
     scanning.wait_for_scan(30)
     assert scanning.view()["document"]["kind"] == "scan"
@@ -619,6 +626,9 @@ def report(**kw):
     return ScanReport(**{"sheets": None, "invalid_sheets": (), "interline": None, "clefless_staves": 0, **kw})
 
 
+LOST_5 = "The scanner could not write out bar 5, so it is missing here."
+
+
 @pytest.mark.parametrize("files, rep, skipped, expected", [
     (1, report(), (), []),
     (1, report(interline=16), (), []),  # 16 and more is big enough
@@ -627,6 +637,13 @@ def report(**kw):
         "at 20 or more. Expect mistakes. Scan at 300 dpi, or photograph the page flat and closer."]),
     (1, report(clefless_staves=1), (), ["The scanner could not read the clef on 1 staff, so some notes may be wrong."]),
     (1, report(), (2,), [SKIPPED_1]),
+    (1, report(lost_measures=(5,)), (), [LOST_5]),
+    (1, report(lost_measures=(5, 9)), (), ["The scanner could not write out bars 5 and 9, so they are missing here."]),
+    (1, report(lost_measures=(5, 9, 12)), (), [
+        "The scanner could not write out bars 5, 9 and 12, so they are missing here."]),
+    (1, report(clefless_staves=1, lost_measures=(3,)), (), [
+        "The scanner could not read the clef on 1 staff, so some notes may be wrong.",
+        "The scanner could not write out bar 3, so it is missing here."]),
     (2, report(sheets=5, invalid_sheets=(1, 4), interline=11, clefless_staves=3), (1, 4), [
         "The scan contains 2 movements. Showing the first.",
         "2 pages had no readable music and were skipped.", SMALL_11, CLEFS_3]),
@@ -639,12 +656,112 @@ def test_scan_notices(files, rep, skipped, expected):
 
 
 def test_close_during_the_salvage_pass_kills_it(tmp_path):
+    # The salvage run is the third process here: the first reading, a second reading
+    # that fails like the first (the fake's "preview" mode), then the export.
     sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
     s = Session(settings=Settings(audiveris_path=sys.executable),
-                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", "preview" + src.suffix],
+                scan_command=lambda exe, src, out, **how: fake_scan("preview" + src.suffix, out, **how),
                 scan_export_command=lambda exe, book, out, sheets: sleeper)
     s.open_bytes("photo.jpg", b"x")
     assert wait_until(lambda: s._scan_proc is not None and s._scan_proc.args == sleeper)
+    proc, thread = s._scan_proc, s._scan_thread
+    start = time.monotonic()
+    s.close()
+    assert time.monotonic() - start < 10
+    assert proc.poll() is not None and not thread.is_alive()
+
+
+# --- A page that bends (a photo of an open book): the second reading; bars lost by the scanner ---
+
+CLEFS_2 = "The scanner could not read the clef on 2 staves, so some notes may be wrong."
+
+
+def test_a_curved_page_is_read_a_second_time(scan, scanning, caplog):
+    with caplog.at_level(logging.INFO, logger="tabapp"):
+        scan("curved.jpg")
+        scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == IDLE and v["document"]["name"] == "curved.jpg"
+    assert v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == []  # the second reading found every clef
+    assert "reading again with the curved-page settings" in caplog.text
+    assert "using the second reading" in caplog.text
+    # The second reading has its own folder next to the first one's.
+    assert (scanning._work_dir / "scan-1" / "out-curved" / "curved" / "curved.mxl").is_file()
+
+
+@pytest.mark.parametrize("name", ["curvedsame.jpg", "curvedbroken.jpg"])
+def test_a_second_reading_that_is_no_better_keeps_the_first(scan, scanning, name):
+    scan(name)
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == IDLE and v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == [CLEFS_2]
+
+
+def test_a_curved_photo_with_a_hidden_preview(scan, scanning):
+    scan("previewcurved.jpg")
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == IDLE and v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == [SKIPPED_1, SMALL_11]
+
+
+def test_a_bar_the_scanner_lost_is_named(scan, scanning):
+    scan("lost.png")
+    scanning.wait_for_scan(30)
+    assert scanning.view()["notices"] == [LOST_5]
+
+
+def second_reading_session(code):
+    """A session whose first reading misses two clefs and whose second reading runs ``code``."""
+    def command(exe, src, out, *, curved=False, sheets=()):
+        if curved:
+            return [sys.executable, "-c", code]
+        return fake_scan("curved" + src.suffix, out)
+
+    return Session(settings=Settings(audiveris_path=sys.executable), scan_command=command)
+
+
+def test_progress_text_says_when_the_page_is_read_again():
+    line = "INFO  [page]            StepMonitoring 98   | HEADS"
+    s = second_reading_session(f"import time; print({line!r}, flush=True); time.sleep(30)")
+    try:
+        s.open_bytes("photo.jpg", b"x")
+        text = "Second try, for a curved page. Reading the notes…"
+        assert wait_until(lambda: s.scan_status()["message"] == text)
+        assert s.scan_status() == {"state": "running", "file": "photo.jpg", "message": text}
+    finally:
+        s.close()
+
+
+def test_the_second_try_text_shows_before_the_scanner_says_anything():
+    s = second_reading_session("import time; time.sleep(30)")
+    try:
+        s.open_bytes("photo.jpg", b"x")
+        assert wait_until(lambda: s.scan_status()["message"] == "Second try, for a curved page. Reading the page…")
+    finally:
+        s.close()
+
+
+def test_the_next_scan_starts_without_the_second_try_text(scan, scanning):
+    scan("curved.jpg")
+    scanning.wait_for_scan(30)
+    seen = []
+    original = scanning._scan_output
+    scanning._scan_output = lambda line: (original(line), seen.append(scanning.scan_status()["message"]))
+    scanning._scan_command = lambda exe, src, out, **how: [
+        sys.executable, "-c", "print('INFO  [p]  StepMonitoring 98  | HEADS')"]
+    scanning.open_bytes("empty.pdf", b"x")
+    scanning.wait_for_scan(30)
+    assert seen == ["Reading the notes…"]
+
+
+def test_close_during_the_second_reading_kills_it():
+    s = second_reading_session("import time; time.sleep(30)")
+    s.open_bytes("photo.jpg", b"x")
+    assert wait_until(lambda: s.scan_status()["message"].startswith("Second try") and s._scan_proc is not None
+                      and s._scan_proc.args[1] == "-c")
     proc, thread = s._scan_proc, s._scan_thread
     start = time.monotonic()
     s.close()

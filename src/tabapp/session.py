@@ -62,6 +62,9 @@ _SCAN_CRASHED = "The scan stopped because of an unexpected problem."
 # Audiveris works best with staff lines about 20 pixels apart; below 16 it misreads
 # clefs, keys and pitches often enough that the player should be warned.
 _SMALL_INTERLINE = 16
+_SCAN_START = "Reading the page…"
+# Put in front of the progress text while a page that bends is read a second time (see scan.transcribe).
+_SECOND_TRY = "Second try, for a curved page. "
 
 _MAX_UNDO = 50  # corrections kept for undo
 _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
@@ -152,7 +155,7 @@ class Session:
     """The whole app state behind one lock. Every command returns the new ``view()``."""
 
     def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None,
-                 scan_command: Callable[[Path, Path, Path], list[str]] = audiveris_command,
+                 scan_command: Callable[..., list[str]] = audiveris_command,
                  scan_export_command: Callable[[Path, Path, Path, Sequence[int]], list[str]]
                  = audiveris_export_command,
                  musescore_convert_command: Callable[[Path, Path, Path], list[str]] = convert_command,
@@ -161,8 +164,10 @@ class Session:
 
         ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
         opened files; ``close()`` removes it. ``scan_command(exe, src, out_dir)`` builds
-        the scanner's command line and ``scan_export_command(exe, book, out_dir, sheets)``
-        the salvage run's (tests swap in a fake engine for both).
+        the scanner's command line (and, called with ``curved=True, sheets=...`` as
+        ``audiveris_command`` takes them, the second reading's) and
+        ``scan_export_command(exe, book, out_dir, sheets)`` the salvage run's (tests swap
+        in a fake engine for both).
         ``musescore_convert_command(exe, src, dst)`` and ``musescore_open_command(exe, file)``
         build MuseScore's conversion and window command lines (tests use a fake program).
         """
@@ -195,6 +200,7 @@ class Session:
         self._scan_thread: threading.Thread | None = None
         self._scan_proc: subprocess.Popen | None = None
         self._scan_count = 0
+        self._scan_second_try = False
         # MuseScore hand-off: see the comment at the top of "Editing in MuseScore".
         self._musescore_convert_command = musescore_convert_command
         self._musescore_open_command = musescore_open_command
@@ -438,12 +444,16 @@ class Session:
     #   _scan_thread  set by _start_scan under the lock; read by wait_for_scan and close.
     #   _scan_proc    the running scanner, set by the scan thread (_scan_started) under
     #                 the lock as soon as the process exists, cleared under the lock when
-    #                 the scan ends; read by close() to kill it. A scan may start two
-    #                 processes one after the other (``transcribe``'s salvage run); each
-    #                 replaces the last here. Between them it still names the finished
-    #                 first one, which close() kills harmlessly; the second then finds
+    #                 the scan ends; read by close() to kill it. A scan may start up to
+    #                 three processes one after the other (``transcribe``: the first
+    #                 reading, a second reading of a page that bends, the salvage run);
+    #                 each replaces the last here. Between two of them it still names the
+    #                 finished one, which close() kills harmlessly; the next then finds
     #                 the session closed in _scan_started and is killed there.
     #   _scan_count   numbers the scan-<n> folders; only touched by _start_scan.
+    #   _scan_second_try  True while the current scan's second reading runs, so its
+    #                 progress text says so; cleared by _start_scan, set under the lock by
+    #                 the scan thread (and only by the scan that is still the current one).
     #   _closed       set by close() under the lock; once set, the scan thread changes
     #                 nothing (it may be killed half-way, and the work dir is going away).
     # The scan thread holds the lock only for those short updates and for its final
@@ -491,19 +501,30 @@ class Session:
                 if self._scan_count == n:
                     self._scan_output(line)
 
+        def on_retry() -> None:
+            with self._lock:
+                if self._scan_count == n and not self._closed and self._scan_state["state"] == "running":
+                    self._scan_second_try = True
+                    self._scan_state = {**self._scan_state, "message": _SECOND_TRY + _SCAN_START}
+
         previous = (self._scan_count, self._scan_state, self._scan_thread)
         try:
             # Built now, not in the thread, so the command reflects the moment of the request.
             command = list(self._scan_command(exe, src, out_dir))
-            build_export = self._scan_export_command
+            build, build_export = self._scan_command, self._scan_export_command
 
             def export_command(book: Path, sheets: Sequence[int]) -> list[str]:
                 return list(build_export(exe, book, out_dir, sheets))
 
+            def retry_command(folder: Path, sheets: Sequence[int]) -> list[str]:
+                return list(build(exe, src, folder, curved=True, sheets=tuple(sheets)))
+
             self._scan_count = n
-            self._scan_state = {"state": "running", "message": "Reading the page…", "file": name}
+            self._scan_second_try = False
+            self._scan_state = {"state": "running", "message": _SCAN_START, "file": name}
             self._scan_thread = threading.Thread(
-                target=self._scan_worker, args=(command, export_command, src, out_dir, name, on_output),
+                target=self._scan_worker,
+                args=(command, export_command, retry_command, src, out_dir, name, on_output, on_retry),
                 name=f"scan-{n}", daemon=True)
             self._scan_thread.start()
         except Exception as e:
@@ -515,11 +536,13 @@ class Session:
         log.info("scan started: %s", name)
 
     def _scan_worker(self, command: list[str], export_command: Callable[[Path, Sequence[int]], list[str]],
-                     src: Path, out_dir: Path, name: str, on_output: Callable[[str], None]) -> None:
+                     retry_command: Callable[[Path, Sequence[int]], list[str]],
+                     src: Path, out_dir: Path, name: str, on_output: Callable[[str], None],
+                     on_retry: Callable[[], None]) -> None:
         """The scan thread: run the scanner without the lock, then load its result under it."""
         try:
-            result = transcribe(command, export_command, out_dir, on_output=on_output,
-                                on_start=self._scan_started)
+            result = transcribe(command, export_command, out_dir, retry_command=retry_command,
+                                on_output=on_output, on_start=self._scan_started, on_retry=on_retry)
             files = result.files
         except Exception as e:
             with self._lock:
@@ -566,6 +589,8 @@ class Session:
             return
         with self._lock:
             if not self._closed and self._scan_state["state"] == "running":
+                if self._scan_second_try:
+                    message = _SECOND_TRY + message
                 self._scan_state = {**self._scan_state, "message": message}
 
     def wait_for_scan(self, timeout: float | None = None) -> None:
@@ -1243,6 +1268,12 @@ def _scan_notices(result: ScanResult) -> list[str]:
     if clefless > 0:
         staves = "1 staff" if clefless == 1 else f"{clefless} staves"
         notices.append(f"The scanner could not read the clef on {staves}, so some notes may be wrong.")
+    lost = [str(n) for n in result.report.lost_measures]
+    if len(lost) == 1:
+        notices.append(f"The scanner could not write out bar {lost[0]}, so it is missing here.")
+    elif lost:
+        notices.append(f"The scanner could not write out bars {', '.join(lost[:-1])} and {lost[-1]}, "
+                       "so they are missing here.")
     return notices
 
 

@@ -592,7 +592,7 @@ def scanning(windows):
     mode["convert"] = "ok"
     s = Session(settings=Settings(musescore_path=sys.executable, audiveris_path=sys.executable),
                 musescore_convert_command=fake_convert_command, musescore_open_command=fake_open_command,
-                scan_command=lambda exe, src, out: [*SCAN_FAKE, "-output", str(out), "--", "page" + src.suffix])
+                scan_command=lambda exe, src, out, **how: [*SCAN_FAKE, "-output", str(out), "--", "page" + src.suffix])
     s.open_path(STUDY)
     yield s
     s.close()
