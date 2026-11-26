@@ -186,7 +186,8 @@ def test_tabapp_option_table_matches_parse_args(real_options):
     assert "`FILE`" in match.group(1), "the optional FILE argument is not listed"
 
 
-_VIEW_ROOTS = ("app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner")
+_VIEW_ROOTS = ("app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
+               "display")
 # First cell of a table row: a backticked key such as `score.moments[].notes[].id`.
 _ROW_KEY = re.compile(r"^\| `([a-z_]+(?:\[\])?(?:\.[a-z_]+(?:\[\])?)*)` \|", re.M)
 

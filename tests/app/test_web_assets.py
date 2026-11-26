@@ -8,10 +8,10 @@ import pytest
 
 from tabapp.resources import web_dir
 
-PAGE_FILES = ("index.html", "style.css", "api.js", "tabview.js", "app.js")
+PAGE_FILES = ("index.html", "style.css", "api.js", "tabview.js", "notationview.js", "app.js")
 REQUIRED_IDS = ("open-button", "sample-button", "export-menu", "instrument-form", "tab", "flags",
-                "status", "scan-overlay", "note-popover", "original-panel")
-JS_FILES = ("api.js", "tabview.js", "app.js")
+                "status", "scan-overlay", "note-popover", "original-panel", "notation-toggle")
+JS_FILES = ("api.js", "tabview.js", "notationview.js", "app.js")
 URL = re.compile(r"https?://[^\s\"'<>)]+")
 # Building markup from strings would let a file name or message from a user's file run as HTML.
 UNSAFE_JS = ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(")
@@ -147,3 +147,33 @@ def test_original_panel_follows_revision_and_kind():
     body = re.search(r"function renderOriginal\(v\) \{(.*?)\n\}", app, re.S).group(1)
     assert "doc.revision" in body and "doc.name" not in body
     assert '"unsupported"' in body and "This image type cannot be previewed here." in body
+
+
+# --- the sheet music ---
+
+def test_notation_toggle_is_a_labelled_checkbox_switch():
+    html = _text("index.html")
+    label = re.search(r'<label class="switch">(.*?)</label>', html, re.S)
+    assert label, "the switch is not a <label>"
+    tag = re.search(r'<input\b[^>]*\bid="notation-toggle"[^>]*>', label.group(1)).group(0)
+    assert 'type="checkbox"' in tag and 'role="switch"' in tag
+    assert "disabled" not in tag and "tabindex" not in tag
+    assert ">Show sheet music<" in label.group(1)
+    # In the header, after the document name.
+    header = re.search(r'<header class="topbar">(.*?)</header>', html, re.S).group(1)
+    assert header.index('id="doc-name"') < header.index('id="notation-toggle"')
+
+
+def test_notationview_is_imported_by_tabview_only():
+    assert re.search(r'from\s+"\./notationview\.js"', _text("tabview.js"))
+    assert "notationview" not in _text("app.js")
+    # Pure drawing: no requests, no page state, no element lookups by id.
+    view = _text("notationview.js")
+    for word in ("fetch(", "getElementById", "localStorage", "./api.js", "./app.js"):
+        assert word not in view, word
+
+
+def test_page_sends_the_display_command():
+    app = _text("app.js")
+    assert re.search(r'post\("/api/display",\s*\{\s*show_notation:', app)
+    assert "showNotation:" in app and "display.show_notation" in app
