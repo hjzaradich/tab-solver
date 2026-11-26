@@ -1,38 +1,51 @@
-"""Corrections on a MusicXML file: change a written symbol, then re-derive every pitch.
+"""Corrections on a MusicXML file: change a written symbol, then re-derive the pitches it affects.
 
 Printed music is symbols: a notehead on a line or space, maybe an accidental in front
 of it, under a clef and a key signature; MusicXML stores the pitch derived from them
 (``<step>``, ``<octave>``, ``<alter>``) on every note. Every correction here works on
 the symbols of one part:
 
-1. read every pitched element's written symbol: its ``(step, octave)`` and its printed
-   accidental (the file's ``<accidental>`` elements when the part has any, otherwise
-   derived from the alterations under the key signatures as they are now);
-2. change a symbol (move a note, set its accidental), the key signature, the clef, or
+1. read every pitched element's written symbol: its ``(step, octave)``, its staff, the
+   clef and key in force where it stands (the attributes before it in document order,
+   per staff), and its printed accidental (the file's ``<accidental>`` elements when the
+   part has any, otherwise derived from the alterations under the keys as they are now);
+2. derive every alteration from those symbols as they are: the *baseline*;
+3. change a symbol (move a note, set its accidental), the key signature, the clef, or
    the notes themselves (delete one, add a chord note);
-3. re-derive every alteration from the symbols (``tabsolver.written.derive_alters``) and
-   write the file back so that it states its symbols: a note with a printed accidental
-   has an ``<accidental>``, every other note has none, and ``<alter>`` is present exactly
-   when it is not 0.
+4. derive every alteration again and write back only what the edit changed: the notes
+   whose symbol changed, and the notes whose derived alteration now differs from the
+   baseline (a later note on the line of a changed accidental, every note a new key
+   reaches). Every other note keeps its elements exactly as they were, even when the
+   file's own ``<alter>`` disagrees with the signs (engraving conventions, scanner
+   slips): a correction never changes the pitch of a note it was not meant to change.
+
+A written note states its symbol: a printed accidental is an ``<accidental>``, and
+``<alter>`` is present exactly when it is not 0. In a file that printed no accidentals,
+writing one makes the file "print its accidentals" (the readers then trust them
+exactly), so the signs the other notes had by derivation are written with it (their
+``<alter>`` is not touched).
 
 Each public function reads ``src`` (plain XML or .mxl), writes plain UTF-8 XML with a
 declaration to ``dst`` (which may be ``src``), and returns an ``EditResult``: the new id
-of every old note (ids as ``read_score`` gives them) and the id of a created note. Bad
-input raises ``ValueError`` with a plain sentence, before anything is written. Loading,
-part selection, the timing walk and tie chains come from ``tabsolver.musicxml``.
-It does not edit rhythm, bar lines or layout.
+of every old note (ids as ``read_score`` gives them), the id of a created note, and
+whether anything changed (an edit that changes nothing writes nothing). Bad input raises
+``ValueError`` with a plain sentence, before anything is written. Loading, part
+selection, the timing walk and tie chains come from ``tabsolver.musicxml``. It does not
+edit rhythm, bar lines or layout.
 """
 
 from __future__ import annotations
 
+import copy
+import re
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element
 
-from .musicxml import (_ACCIDENTALS, _chains, _load_tree, _measure_signatures, _score_root,
-                       _select_part, _staff, _staff_one, _text, _walk_part, _Walked)
+from .musicxml import (_ACCIDENTALS, _USUAL_CLEF_LINE, _chains, _load_tree, _score_root, _select_part,
+                       _staff, _staff_one, _text, _walk_part)
 from .written import (ACCIDENTAL_OF_ALTER, TREBLE, Clef, derive_alters, diatonic, from_diatonic,
                       printed_accidentals, staff_position, usable_clef)
 
@@ -51,16 +64,23 @@ _BAD_KEY = "A key signature has from 7 flats to 7 sharps."
 _BAD_CLEF = "That clef is not supported."
 _BAD_STEPS = "A note can move from 14 steps down to 14 steps up, and at least one step."
 _BAD_ACCIDENTAL = "That accidental is not supported here."
+_WHOLE = re.compile(r"[+-]?\d+")
 
-# MusicXML order inside <note>: an <accidental> comes before these.
+# MusicXML order inside <note>: an <accidental> comes before these, a <type> before the
+# accidental, <notations> before the last three.
 _AFTER_ACCIDENTAL = frozenset({"time-modification", "stem", "notehead", "notehead-text", "staff", "beam",
                                "notations", "lyric", "play", "listen"})
+_AFTER_TYPE = _AFTER_ACCIDENTAL | {"dot", "accidental"}
+_AFTER_NOTATIONS = frozenset({"lyric", "play", "listen"})
 # MusicXML order inside <attributes> (divisions, key, time, staves, part-symbol, instruments,
 # clef, ...): a <key> comes before these, a <clef> before the last six.
 _AFTER_CLEF = frozenset({"clef", "staff-details", "transpose", "for-part", "directive", "measure-style"})
 _AFTER_KEY = _AFTER_CLEF | {"key", "time", "staves", "part-symbol", "instruments"}
 # What a rest does not have: everything that belongs to a sounding notehead.
-_NOT_ON_A_REST = ("accidental", "stem", "tie", "notations", "notehead", "beam")
+_NOT_ON_A_REST = ("accidental", "stem", "tie", "notehead", "beam")
+# Notations that pair with another note's (a start with a stop). A rest may carry them,
+# so they stay with a note that becomes a rest or hand over to the chord a note leaves.
+_PAIRED = ("slur", "tuplet")
 
 
 @dataclass(frozen=True)
@@ -68,6 +88,7 @@ class EditResult:
     """What an edit did to the note ids (``read_score`` ids, a tie chain known by its first element)."""
     id_map: dict[int, int | None]   # every old note id -> its new id, or None if the note no longer exists
     new_id: int | None = None       # id of a note the edit created
+    changed: bool = True            # False: the edit would change nothing, and nothing was written
 
 
 @dataclass
@@ -76,7 +97,25 @@ class _Symbol:
     step: str
     octave: int
     printed: str | None   # a name in written.ALTER_OF_ACCIDENTAL, or None
-    alter: int            # as read before the edit
+    alter: int            # as stored before the edit
+
+
+@dataclass(frozen=True)
+class _Spot:
+    """A written note as ``written.derive_alters`` sees it."""
+    measure_index: int
+    onset: Fraction
+    step: str
+    octave: int
+    alter: int
+    staff: int
+
+
+@dataclass(frozen=True)
+class _Context:
+    """The key signature (fifths) and clef in force where a note stands, on its staff."""
+    key: int
+    clef: Clef
 
 
 @dataclass(frozen=True)
@@ -90,33 +129,38 @@ class _Gone:
     element: Element
 
 
-@dataclass(frozen=True)
-class _Spot:
-    """A written note as ``written.derive_alters`` sees it."""
-    measure_index: int
-    onset: Fraction
-    step: str
-    octave: int
-    alter: int
-
-
 # ---------------------------------------------------------------- the public edits
 
 def set_key(src: Path, dst: Path, *, part: int = 0, fifths: int) -> EditResult:
     """One key signature, ``fifths`` (-7..7), for the whole part.
 
-    Every ``<key>`` of the part is removed and ``<key><fifths>N</fifths></key>`` is put in
-    the first measure's ``<attributes>``. The printed accidentals are read under the old
-    keys first, so a note the scanner read as a plain F becomes F# in a key of one sharp,
-    and a note printed with a natural stays natural.
+    Every ``<key>`` of the part is removed and one goes at the very start of the first
+    measure (it keeps the first key's ``<mode>`` when the fifths stay the same). The
+    printed accidentals are read under the old keys first, so a note the scanner read as
+    a plain F becomes F# in a key of one sharp, and a note printed with a natural stays
+    natural. Nothing changes when that key is already the only one in force.
     """
     if not _whole(fifths, -7, 7):
         raise ValueError(_BAD_KEY)
     edit = _Edit(src, part)
+    keys = list(edit.part_el.iter("key"))
+    if (all(c.key == fifths for c in edit.context.values())
+            and all(_fifths(k) == fifths for k in keys)):
+        return edit.unchanged()
+    first = next((k for k in keys if k.get("number") in (None, "1")), None)
+    key = ET.Element("key") if first is None else copy.deepcopy(first)
+    key.attrib.pop("number", None)
+    if first is None or _fifths(first) != fifths:
+        for tag in ("cancel", "mode"):  # they described the old key
+            for el in key.findall(tag):
+                key.remove(el)
+    fifths_el = key.find("fifths")
+    if fifths_el is None:
+        fifths_el = ET.Element("fifths")
+        key.insert(0, fifths_el)
+    fifths_el.text = str(fifths)
     edit.remove_signatures("key", lambda el: True)
-    key = ET.Element("key")
-    ET.SubElement(key, "fifths").text = str(fifths)
-    _insert(edit.first_attributes(), key, _AFTER_KEY)
+    _insert(edit.start_attributes(), key, _AFTER_KEY)
     return edit.finish(dst)
 
 
@@ -125,18 +169,24 @@ def set_clef(src: Path, dst: Path, *, part: int = 0, sign: str, line: int,
     """One clef, ``(sign, line, octave_change)``, for staff 1 of the whole part.
 
     Every staff-1 note keeps its position on the staff: its ``(step, octave)`` moves by
-    the difference between the clef it was under (treble when the file has none) and the
-    new one. Later staff-1 clefs are removed; other staves are untouched.
+    the difference between the clef in force where it stands (the attributes before it;
+    treble when there is none) and the new one. The other staff-1 clefs are removed and
+    the new one goes at the very start of the first measure; other staves are untouched.
+    Nothing changes when that clef is already the only staff-1 clef.
     """
     if sign not in CLEF_SIGNS or not _whole(line, 1, 5) or not _whole(octave_change, -2, 2):
         raise ValueError(_BAD_CLEF)
     new: Clef = (sign, line, octave_change)
     edit = _Edit(src, part)
-    for p in edit.walked.pitched:
+    staff_one = [c for c in edit.part_el.iter("clef") if _staff_one(c)]
+    if (staff_one and all(_clef_of(c) == new for c in staff_one)
+            and all(c.clef == new for el, c in edit.context.items() if _staff(el) == 1)):
+        return edit.unchanged()
+    for p in edit.pitched:
         if _staff(p.element) != 1:
             continue
         symbol = edit.symbols[p.element]
-        old = edit.clef_at(p.measure_index)
+        old = edit.context[p.element].clef
         shift = (staff_position(symbol.step, symbol.octave, old)
                  - staff_position(symbol.step, symbol.octave, new))
         symbol.step, symbol.octave = from_diatonic(diatonic(symbol.step, symbol.octave) + shift)
@@ -147,7 +197,7 @@ def set_clef(src: Path, dst: Path, *, part: int = 0, sign: str, line: int,
     ET.SubElement(clef, "line").text = str(line)
     if octave_change:
         ET.SubElement(clef, "clef-octave-change").text = str(octave_change)
-    _insert(edit.first_attributes(), clef, _AFTER_CLEF)
+    _insert(edit.start_attributes(), clef, _AFTER_CLEF)
     return edit.finish(dst)
 
 
@@ -170,19 +220,28 @@ def move_note(src: Path, dst: Path, *, part: int = 0, note_id: int, steps: int) 
 def set_accidental(src: Path, dst: Path, *, part: int = 0, note_id: int,
                    accidental: str | None) -> EditResult:
     """Set (``"sharp"``, ``"flat"``, ``"natural"``) or remove (None) the printed accidental of
-    a note (the first element of its tie chain); later notes on that line in the bar follow."""
+    a note (the first element of its tie chain); later notes on that line in the bar follow.
+    Nothing changes when the note already prints that."""
     if accidental not in ACCIDENTAL_CHOICES or isinstance(accidental, bool):
         raise ValueError(_BAD_ACCIDENTAL)
     edit = _Edit(src, part)
-    edit.symbols[edit.chain(note_id)[0]].printed = accidental
+    symbol = edit.symbols[edit.chain(note_id)[0]]
+    if symbol.printed == accidental:
+        return edit.unchanged()
+    symbol.printed = accidental
     return edit.finish(dst)
 
 
 def delete_note(src: Path, dst: Path, *, part: int = 0, note_id: int) -> EditResult:
-    """Remove a note, never changing when anything else sounds. For each element of its
-    tie chain: a chord member is removed; a chord's first note is removed and the next
-    member takes its place; a grace note is removed; any other note becomes a rest of the
-    same length. Ties of other notes that pointed at a removed element are removed too."""
+    """Remove a note, never changing when anything else sounds.
+
+    For each element of its tie chain: a chord member is removed (its slur and tuplet
+    ends pass to the chord's first note); a chord's first note is removed and the next
+    member takes its place, its length, type and dots (and its slur and tuplet ends); a
+    grace note is removed with the other end of its slurs and tuplets; any other note
+    becomes a rest of the same length, which keeps its slur and tuplet ends. Ties of
+    other notes that pointed at a removed element are removed too.
+    """
     edit = _Edit(src, part)
     chain = edit.chain(note_id)
     # Read before the elements lose their ties below.
@@ -191,10 +250,14 @@ def delete_note(src: Path, dst: Path, *, part: int = 0, note_id: int) -> EditRes
     for el in chain:
         measure = edit.measure_of[el]
         members = _chord_members(measure, el)
-        if el.find("chord") is not None or (el.find("grace") is not None and not members):
+        if el.find("chord") is not None:
+            _hand_over(el, _chord_head(measure, el))
             measure.remove(el)
         elif members:
             _promote(members[0], el)
+            measure.remove(el)
+        elif el.find("grace") is not None:
+            _drop_pairs(edit.part_el, el)
             measure.remove(el)
         else:
             _make_rest(el)
@@ -231,33 +294,37 @@ def add_note(src: Path, dst: Path, *, part: int = 0, note_id: int, steps: int) -
 # ---------------------------------------------------------------- one edit in progress
 
 class _Edit:
-    """A parsed file, its part, and every pitched element's written symbol before the edit."""
+    """A parsed file, its part, every pitched element's written symbol and context before
+    the edit, and the alterations those derive to (the baseline)."""
 
     def __init__(self, src: Path, part: int) -> None:
         self.tree = _load_tree(src)
         self.part_el = _select_part(_score_root(self.tree), part)
-        self.walked: _Walked = _walk_part(self.part_el)
-        pitched = self.walked.pitched
-        chains = _chains(pitched)
-        self.pitched_of = {p.element: p for p in pitched}
+        self.pitched = _walk_part(self.part_el).pitched
+        chains = _chains(self.pitched)
+        self.pitched_of = {p.element: p for p in self.pitched}
         self.chains = {chain[0].index: [p.element for p in chain] for chain in chains}
         self.old_ids = {chain[0].element: chain[0].index for chain in chains}
         # Element -> the element it continues (a tie). Edits keep chains whole, so the
         # chains read now are the chains the re-derivation follows.
         self.previous = {b.element: a.element for chain in chains for a, b in zip(chain, chain[1:])}
         self.measure_of = {el: m for m in self.part_el.findall("measure") for el in m.findall("note")}
-        keys = _keys(self.walked)
-        self._clefs = _clefs(self.walked)
+        self.context = _context(self.part_el)
+        self.had_signs = any(True for _ in self.part_el.iter("accidental"))
 
-        alters = [_alter_of(p.element) for p in pitched]
-        steps = [(_text(p.element.find("pitch"), "step"), int(_text(p.element.find("pitch"), "octave")))
-                 for p in pitched]
-        if any(True for _ in self.part_el.iter("accidental")):
-            printed = [_printed_of(p.element, alters[i]) for i, p in enumerate(pitched)]
+        spots = [_spot_of(p, self.context) for p in self.pitched]
+        keys = [self.context[p.element].key for p in self.pitched]
+        if self.had_signs:
+            printed = [_printed_of(p.element, spots[i].alter) for i, p in enumerate(self.pitched)]
         else:
-            spots = [_Spot(p.measure_index, p.onset, *steps[i], alters[i]) for i, p in enumerate(pitched)]
-            printed = printed_accidentals(spots, [p.element in self.previous for p in pitched], keys)
-        self.symbols = {p.element: _Symbol(*steps[i], printed[i], alters[i]) for i, p in enumerate(pitched)}
+            printed = printed_accidentals(spots, [p.element in self.previous for p in self.pitched], keys)
+        self.symbols = {p.element: _Symbol(s.step, s.octave, printed[i], s.alter)
+                        for i, (p, s) in enumerate(zip(self.pitched, spots))}
+        self.original = {el: (s.step, s.octave, s.printed) for el, s in self.symbols.items()}
+        index = {p.element: p.index for p in self.pitched}
+        previous = [index.get(self.previous.get(p.element)) for p in self.pitched]
+        baseline = derive_alters(spots, printed, previous, keys)
+        self.baseline = {p.element: baseline[i] for i, p in enumerate(self.pitched)}
 
     def chain(self, note_id: object) -> list[Element]:
         """The elements of note ``note_id``'s tie chain; ValueError when there is no such note."""
@@ -265,30 +332,31 @@ class _Edit:
             raise ValueError(_NO_NOTE)
         return self.chains[note_id]
 
-    def clef_at(self, measure_index: int) -> Clef:
-        """The staff-1 clef in force in a measure (treble when there is none)."""
-        return self._clefs[measure_index]
+    def unchanged(self) -> EditResult:
+        """The result of an edit that would change nothing: every id stays, nothing is written."""
+        return EditResult({i: i for i in self.chains}, None, changed=False)
 
-    def first_attributes(self) -> Element:
-        """The first measure's first <attributes>, created after any leading <print> if missing."""
+    def start_attributes(self) -> Element:
+        """An <attributes> at the very start of the first measure (after any <print>);
+        made there when the measure's first <attributes> stands later or is missing."""
         measure = self.part_el.find("measure")
         if measure is None:
             raise ValueError("the part has no measures")
-        attrs = measure.find("attributes")
-        if attrs is None:
-            attrs = ET.Element("attributes")
-            at = 0
-            while at < len(measure) and measure[at].tag == "print":
-                at += 1
-            measure.insert(at, attrs)
+        at = 0
+        while at < len(measure) and measure[at].tag == "print":
+            at += 1
+        if at < len(measure) and measure[at].tag == "attributes":
+            return measure[at]
+        attrs = ET.Element("attributes")
+        measure.insert(at, attrs)
         return attrs
 
-    def remove_signatures(self, tag: str, keep_test) -> None:
-        """Remove every ``tag`` (key or clef) of the part that ``keep_test`` selects; an
+    def remove_signatures(self, tag: str, selects) -> None:
+        """Remove every ``tag`` (key or clef) of the part that ``selects`` picks; an
         <attributes> left empty by that goes too."""
         for measure in self.part_el.findall("measure"):
             for attrs in measure.findall("attributes"):
-                found = [el for el in attrs.findall(tag) if keep_test(el)]
+                found = [el for el in attrs.findall(tag) if selects(el)]
                 for el in found:
                     attrs.remove(el)
                 if found and len(attrs) == 0:
@@ -297,7 +365,7 @@ class _Edit:
     def untie_neighbours(self, gone: list[_Gone]) -> None:
         """Remove the ties of remaining notes that pointed at an element in ``gone``."""
         gone_set = {g.element for g in gone}
-        for p in self.walked.pitched:
+        for p in self.pitched:
             if p.element in gone_set:
                 continue
             for g in gone:
@@ -309,22 +377,37 @@ class _Edit:
                     _untie(p.element, "stop")
 
     def finish(self, dst: Path, created: Element | None = None) -> EditResult:
-        """Re-derive every alteration from the symbols, write the file, map the ids."""
-        walked = _walk_part(self.part_el)  # the timing after the edit (it never moves a note)
-        pitched = walked.pitched
+        """Derive the alterations again, write what changed, write the file, map the ids."""
+        pitched = _walk_part(self.part_el).pitched  # the timing after the edit (it never moves a note)
+        context = _context(self.part_el)
         index = {p.element: p.index for p in pitched}
-        # A tie continuation takes the written pitch of the element it continues.
-        for p in pitched:
-            before = self.previous.get(p.element)
-            if before in index:
-                mine, theirs = self.symbols[p.element], self.symbols[before]
-                mine.step, mine.octave = theirs.step, theirs.octave
+        # The notes the edit itself changed; a tie continuation of one takes its spelling.
+        targets = {p.element for p in pitched if p.element not in self.original
+                   or self.original[p.element] != _written(self.symbols[p.element])}
+        for chain in self.chains.values():
+            for a, b in zip(chain, chain[1:]):
+                if a in targets and a in index and b in index:
+                    mine, theirs = self.symbols[b], self.symbols[a]
+                    mine.step, mine.octave = theirs.step, theirs.octave
+                    targets.add(b)
         symbols = [self.symbols[p.element] for p in pitched]
-        spots = [_Spot(p.measure_index, p.onset, s.step, s.octave, s.alter) for p, s in zip(pitched, symbols)]
+        spots = [_Spot(p.measure_index, p.onset, s.step, s.octave, s.alter, _staff(p.element))
+                 for p, s in zip(pitched, symbols)]
         previous = [index.get(self.previous.get(p.element)) for p in pitched]
-        alters = derive_alters(spots, [s.printed for s in symbols], previous, _keys(walked))
+        alters = derive_alters(spots, [s.printed for s in symbols], previous,
+                               [context[p.element].key for p in pitched])
+        written = set()
         for p, s, alter in zip(pitched, symbols, alters):
-            _write_note(p.element, s.step, s.octave, alter, s.printed)
+            # WHY the baseline: only what the edit changed is written, so a note whose
+            # stored pitch disagrees with the signs (a convention, a scanner slip) and that
+            # the edit does not reach keeps it.
+            if p.element in targets or alter != self.baseline.get(p.element):
+                _write_note(p.element, s.step, s.octave, alter, s.printed)
+                written.add(p.element)
+        if not self.had_signs and any(self.symbols[el].printed for el in written):
+            for p in pitched:
+                if p.element not in written:
+                    _write_accidental(p.element, self.symbols[p.element].printed)
 
         final = _chains(_walk_part(self.part_el).pitched)
         new_ids = {p.element: chain[0].index for chain in final for p in chain}
@@ -340,8 +423,18 @@ def _whole(value: object, low: int, high: int) -> bool:
     return type(value) is int and low <= value <= high
 
 
+def _written(symbol: _Symbol) -> tuple[str, int, str | None]:
+    return (symbol.step, symbol.octave, symbol.printed)
+
+
 def _alter_of(note_el: Element) -> int:
     return int(float(_text(note_el.find("pitch"), "alter", "0")))
+
+
+def _spot_of(p, context: dict[Element, _Context]) -> _Spot:
+    pitch = p.element.find("pitch")
+    return _Spot(p.measure_index, p.onset, _text(pitch, "step"), int(_text(pitch, "octave")),
+                 _alter_of(p.element), _staff(p.element))
 
 
 def _printed_of(note_el: Element, alter: int) -> str | None:
@@ -353,25 +446,43 @@ def _printed_of(note_el: Element, alter: int) -> str | None:
     return _ACCIDENTALS.get(text) or ACCIDENTAL_OF_ALTER.get(alter)
 
 
-def _keys(walked: _Walked) -> list[int]:
-    """The staff-1 key signature (fifths) in force in each measure; 0 before any."""
-    keys, key = [], 0
-    for m in walked.measures:
-        found = _measure_signatures(m.attributes)[0]
-        key = found if found is not None else key
-        keys.append(key)
-    return keys
+def _fifths(key_el: Element | None) -> int | None:
+    text = _text(key_el, "fifths") if key_el is not None else None
+    return int(text) if text is not None and _WHOLE.fullmatch(text) else None
 
 
-def _clefs(walked: _Walked) -> list[Clef]:
-    """The staff-1 clef in force in each measure: the last usable one so far, else treble."""
-    clefs, clef = [], TREBLE
-    for m in walked.measures:
-        found = _measure_signatures(m.attributes)[2]
-        if found is not None:
-            clef = found if usable_clef(found) else TREBLE
-        clefs.append(clef)
-    return clefs
+def _clef_of(clef_el: Element) -> Clef:
+    """A <clef> as (sign, line, octave change); one that says nothing about pitch is treble."""
+    sign = (_text(clef_el, "sign") or "").upper()
+    line = _text(clef_el, "line")
+    change = _text(clef_el, "clef-octave-change")
+    clef = (sign, int(line) if line and line.isdigit() else _USUAL_CLEF_LINE.get(sign, 2),
+            int(change) if change and _WHOLE.fullmatch(change) else 0)
+    return clef if usable_clef(clef) else TREBLE
+
+
+def _context(part_el: Element) -> dict[Element, _Context]:
+    """The key and clef in force at every pitched <note>, from the attributes before it in
+    document order. A <key> without a number holds for every staff; a <clef> without one
+    is staff 1's (as MusicXML says)."""
+    result: dict[Element, _Context] = {}
+    all_staves_key, keys, clefs = 0, {}, {}
+    for measure in part_el.findall("measure"):
+        for el in measure:
+            if el.tag == "attributes":
+                for sig in el:
+                    number = sig.get("number")
+                    if sig.tag == "key" and _fifths(sig) is not None:
+                        if number is None:
+                            all_staves_key, keys = _fifths(sig), {}
+                        elif number.isdigit():
+                            keys[int(number)] = _fifths(sig)
+                    elif sig.tag == "clef":
+                        clefs[int(number) if number and number.isdigit() else 1] = _clef_of(sig)
+            elif el.tag == "note" and el.find("pitch") is not None:
+                staff = _staff(el)
+                result[el] = _Context(keys.get(staff, all_staves_key), clefs.get(staff, TREBLE))
+    return result
 
 
 def _moved(symbol: _Symbol, steps: int) -> tuple[str, int]:
@@ -408,7 +519,11 @@ def _write_note(note_el: Element, step: str, octave: int, alter: int, printed: s
         pitch.insert(list(pitch).index(step_el) + 1, alter_el)
     elif _alter_of(note_el) != alter:
         alter_el.text = str(alter)
+    _write_accidental(note_el, printed)
 
+
+def _write_accidental(note_el: Element, printed: str | None) -> None:
+    """Give a note exactly the <accidental> ``printed`` (or none); untouched when it already has it."""
     accidental = note_el.find("accidental")
     if printed is None:
         if accidental is not None:
@@ -438,8 +553,8 @@ def _chord_members(measure: Element, note_el: Element) -> list[Element]:
     return members
 
 
-def _chord_of(measure: Element, note_el: Element) -> list[Element]:
-    """Every pitched note of the chord ``note_el`` belongs to (itself included)."""
+def _chord_head(measure: Element, note_el: Element) -> Element:
+    """The first note of the chord ``note_el`` belongs to (itself when it is the first)."""
     children = list(measure)
     head = note_el
     for el in reversed(children[:children.index(note_el)]):
@@ -447,22 +562,87 @@ def _chord_of(measure: Element, note_el: Element) -> list[Element]:
             break
         if el.tag == "note":
             head = el
+    return head
+
+
+def _chord_of(measure: Element, note_el: Element) -> list[Element]:
+    """Every pitched note of the chord ``note_el`` belongs to (itself included)."""
+    head = _chord_head(measure, note_el)
     return [el for el in [head, *_chord_members(measure, head)] if el.find("pitch") is not None]
 
 
 def _promote(member: Element, head: Element) -> None:
-    """Make the first chord member the chord's first note in place of ``head``."""
+    """Make the first chord member the chord's first note in place of ``head``.
+
+    WHY its length, type and dots: the first note of a chord is what moves time on, so
+    the member takes the length of the note it replaces (else every later note would
+    shift), and is then drawn with that length.
+    """
     member.remove(member.find("chord"))
-    # WHY: the first note of a chord is what moves time on. A member of another length
-    # would shift every later note, so it takes the length of the note it replaces.
     head_duration, duration = head.find("duration"), member.find("duration")
     if head_duration is not None and duration is not None and \
             (head_duration.text or "").strip() != (duration.text or "").strip():
         duration.text = head_duration.text
+    head_type = head.find("type")
+    if head_type is not None:
+        for el in member.findall("type") + member.findall("dot"):
+            member.remove(el)
+        new_type = copy.deepcopy(head_type)
+        _insert(member, new_type, _AFTER_TYPE)
+        at = list(member).index(new_type) + 1
+        for dot in head.findall("dot"):
+            member.insert(at, copy.deepcopy(dot))
+            at += 1
+    _hand_over(head, member)
+
+
+def _notations(note_el: Element) -> Element:
+    notations = note_el.find("notations")
+    if notations is None:
+        notations = ET.Element("notations")
+        _insert(note_el, notations, _AFTER_NOTATIONS)
+    return notations
+
+
+def _hand_over(src: Element, dst: Element) -> None:
+    """Move ``src``'s slur and tuplet ends to ``dst`` (the note that stays in its place)."""
+    for notations in src.findall("notations"):
+        for el in [c for c in notations if c.tag in _PAIRED]:
+            notations.remove(el)
+            _notations(dst).append(el)
+
+
+def _drop_pairs(part_el: Element, note_el: Element) -> None:
+    """Remove the other end of every slur and tuplet ``note_el`` starts or stops."""
+    notes = list(part_el.iter("note"))
+    at = notes.index(note_el)
+    for notations in note_el.findall("notations"):
+        for el in notations:
+            if el.tag not in _PAIRED or el.get("type") not in ("start", "stop"):
+                continue
+            number, kind = el.get("number", "1"), el.get("type")
+            want = "stop" if kind == "start" else "start"
+            others = notes[at + 1:] if kind == "start" else reversed(notes[:at])
+            for other in others:
+                end = next((e for n in other.findall("notations") for e in n
+                            if e.tag == el.tag and e.get("type") == want and e.get("number", "1") == number), None)
+                if end is not None:
+                    _remove_notation(other, end)
+                    break
+
+
+def _remove_notation(note_el: Element, el: Element) -> None:
+    for notations in note_el.findall("notations"):
+        if el in list(notations):
+            notations.remove(el)
+            if len(notations) == 0:
+                note_el.remove(notations)
+            return
 
 
 def _make_rest(note_el: Element) -> None:
-    """Turn a note into a rest of the same length (duration, voice, type, dots, staff stay)."""
+    """Turn a note into a rest of the same length (duration, voice, type, dots, staff stay;
+    of its notations only slur and tuplet ends, which a rest may carry)."""
     pitch = note_el.find("pitch")
     at = list(note_el).index(pitch)
     note_el.remove(pitch)
@@ -470,6 +650,11 @@ def _make_rest(note_el: Element) -> None:
     for tag in _NOT_ON_A_REST:
         for el in note_el.findall(tag):
             note_el.remove(el)
+    for notations in note_el.findall("notations"):
+        for el in [c for c in notations if c.tag not in _PAIRED]:
+            notations.remove(el)
+        if len(notations) == 0:
+            note_el.remove(notations)
 
 
 def _untie(note_el: Element, kind: str) -> None:
@@ -494,6 +679,6 @@ def _chord_note(model: Element, step: str, octave: int) -> Element:
     ET.SubElement(pitch, "octave").text = str(octave)
     for tag in ("duration", "voice", "type", "dot", "stem", "staff"):
         for el in model.findall(tag):
-            copy = ET.SubElement(note, tag, dict(el.attrib))
-            copy.text = el.text
+            copy_el = ET.SubElement(note, tag, dict(el.attrib))
+            copy_el.text = el.text
     return note

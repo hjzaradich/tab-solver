@@ -93,7 +93,7 @@ def test_scan_opens_result(scanning):
     assert v["scan"] == IDLE
     assert v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"],
                              "part": 0, "has_original": True, "original_kind": "pdf",
-                             "revision": 1, "original_revision": 1}
+                             "revision": 1, "original_revision": 1, "id": 1}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["notices"] == []
     assert scanning.original_path().read_bytes() == b"%PDF-"

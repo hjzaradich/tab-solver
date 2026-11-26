@@ -232,6 +232,16 @@ def test_grace_note_at_the_end_of_a_bar_keeps_its_own_bar(tmp_path):
     assert [h["measure_index"] for h in data.heads] == [0, 0, 1]
 
 
+def test_derived_accidentals_hold_on_their_own_staff(tmp_path):
+    # Staff 1 C#4 (alter 1, sign derived), then staff 2 C4 natural: on another staff it needs
+    # no natural; the C#4 later on staff 1 needs no new sharp.
+    attrs = "<divisions>1</divisions><staves>2</staves><clef><sign>G</sign><line>2</line></clef>"
+    body = (n("C", 4, alter=1, staff=1) + n("D", 4, staff=1) + n("C", 4, alter=1, staff=1)
+            + BACKUP.format(3) + r(1, voice=2, staff=2) + n("C", 4, voice=2, staff=2) + r(1, voice=2, staff=2))
+    data = build(tmp_path, [body], attrs)
+    assert [h["accidental"] for h in data.heads] == ["sharp", None, None, None]
+
+
 def test_printed_accidentals_are_used_exactly(tmp_path):
     body = n("C", 5, alter=1) + n("C", 5, alter=1, accidental="sharp") + n("C", 5, accidental="natural")
     data = build(tmp_path, [body], treble())

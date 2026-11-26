@@ -30,7 +30,7 @@ from typing import Callable, Mapping, Sequence
 from tabsolver.instrument import PRESETS, Instrument
 from tabsolver.musicxml import PartReading, list_parts, read_part, to_plain_xml, write_tab
 from tabsolver.render import ascii_tab, format_flags
-from tabsolver.score import Score
+from tabsolver.score import Score, moments
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__, musescore
@@ -66,6 +66,9 @@ _SMALL_INTERLINE = 16
 _MAX_UNDO = 50  # corrections kept for undo
 _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
 _CORRECTION_FAILED = "That correction could not be made: "
+_STALE = "The piece changed. Try again."
+CLEF_HINT = ('With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; '
+             "the choice only changes how the music is drawn.")
 
 _NO_MUSESCORE = ("Editing in MuseScore needs the free program MuseScore Studio, which was not found on this "
                  "computer. Install it, then try again.")
@@ -111,6 +114,8 @@ class _Loaded:
     # The session revision at which this document was opened. WHY: corrections raise the
     # revision, but the scanned page stays the same, so the page keys its preview on this.
     opened_at: int = 0
+    # Which document this is (document.id): changes only when another one is opened.
+    document_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -159,8 +164,10 @@ class Session:
             self._work_dir = Path(work_dir)
             self._work_dir.mkdir(parents=True, exist_ok=True)
         self._loaded: _Loaded | None = None
-        # Counts loaded documents (any kind), so the page can tell two files of one name apart.
+        # Counts versions of the music (each document opened, each correction, undo, redo);
+        # commands from the page name the one they were made for (see _check_revision).
         self._revision = 0
+        self._document_id = 0  # counts documents opened (not corrections): document.id
         self._notation_failed = 0  # revision whose sheet music failed to show (logged once)
         self._pins: Pins = {}
         self._notices: list[str] = []
@@ -168,6 +175,7 @@ class Session:
         self._undo: list[_Snapshot] = []
         self._redo: list[_Snapshot] = []
         self._focus_note: int | None = None  # one-shot, like notices
+        self._focus_only = False             # one-shot: focus focus_note without opening its popover
         self._edit_hinted = False            # the "turn on the sheet music" hint, once per document
         # Scan fields: see the comment at the top of "Scanning".
         self._scan_command = scan_command
@@ -192,6 +200,7 @@ class Session:
         with self._lock:
             notices, self._notices = self._notices, []
             focus, self._focus_note = self._focus_note, None
+            focus_only, self._focus_only = self._focus_only, False
             return {
                 "app": {"version": __version__},
                 "document": self._document_view(),
@@ -222,6 +231,7 @@ class Session:
                     "download_url": MUSESCORE_URL,
                 },
                 "focus_note": focus,
+                "focus_only": focus_only,
             }
 
     def scan_status(self) -> dict:
@@ -246,7 +256,8 @@ class Session:
         return {"name": doc.name, "kind": doc.kind, "parts": list(self._loaded.parts),
                 "part": self._loaded.part, "has_original": doc.original is not None,
                 "original_kind": _original_kind(doc.original), "revision": self._revision,
-                "original_revision": self._loaded.opened_at if doc.original is not None else None}
+                "original_revision": self._loaded.opened_at if doc.original is not None else None,
+                "id": self._loaded.document_id}
 
     def _score_view(self) -> dict | None:
         if self._loaded is None:
@@ -266,6 +277,11 @@ class Session:
         if score is None:
             score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins)
         score["stats"]["solve_ms"] = loaded.solve_ms
+        if score["notation"] is not None:
+            # WHY: with Octave on Auto an instrument that reads plain treble an octave down
+            # (guitar music) sounds the same under the treble and the treble-8 clef.
+            auto_octave = self._cfg.octave_shift is None and self._inst.written_octave_shift == -1
+            score["notation"] = {**score["notation"], "clef_hint": CLEF_HINT if auto_octave else None}
         return score
 
     # --- Opening ---
@@ -360,7 +376,9 @@ class Session:
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"{error}the file could not be read.") from e
         self._revision += 1
-        self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation, self._revision)
+        self._document_id += 1
+        self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation, self._revision,
+                               self._document_id)
         self._pins = pins
         self._clear_history()
         self._edit_hinted = False
@@ -657,12 +675,25 @@ class Session:
 
     # --- Pins ---
 
-    def pin(self, note_id: int, string: int, fret: int) -> dict:
+    def _check_revision(self, revision: object) -> None:
+        """Refuse a command the page made for another version of the music (``revision`` is
+        the ``document.revision`` it last drew; None: no check, for tests and the bridge).
+
+        WHY: a scan result, a MuseScore load or a correction from another window may have
+        replaced the music since; a note id from the old view would land on another note.
+        """
+        if revision is None or self._loaded is None:
+            return
+        if type(revision) is not int or revision != self._revision:
+            raise SessionError(_STALE)
+
+    def pin(self, note_id: int, string: int, fret: int, *, revision: int | None = None) -> dict:
         """Force a note onto ``(string, fret)`` and re-solve."""
         with self._lock:
             _check_pin_input(note_id, string, fret)
             if self._loaded is None:
                 raise SessionError("Open a piece first.")
+            self._check_revision(revision)
             try:
                 note = self._loaded.score.by_id(note_id)
             except KeyError:
@@ -673,18 +704,20 @@ class Session:
             log.info("pinned note %d", note_id)
             return self.view()
 
-    def unpin(self, note_id: int) -> dict:
+    def unpin(self, note_id: int, *, revision: int | None = None) -> dict:
         """Let the solver choose for this note again; unpinning an unpinned note is a no-op."""
         with self._lock:
             _check_pin_input(note_id)
+            self._check_revision(revision)
             if self._loaded is not None and note_id in self._pins:
                 self._resolve({k: v for k, v in self._pins.items() if k != note_id})
                 log.info("unpinned note %d", note_id)
             return self.view()
 
-    def clear_pins(self) -> dict:
+    def clear_pins(self, *, revision: int | None = None) -> dict:
         """Remove every pin and re-solve."""
         with self._lock:
+            self._check_revision(revision)
             if self._loaded is not None and self._pins:
                 self._resolve({})
                 log.info("cleared pins")
@@ -704,11 +737,16 @@ class Session:
     # solved; only then does it replace source.musicxml. The state before it (file text
     # and pins) goes on the undo stack. Undo and redo swap such snapshots the same way.
 
-    def edit(self, data: Mapping[str, object]) -> dict:
-        """Make one correction (``{"op": ...}``, see ``tabapp.corrections``) and re-solve."""
+    def edit(self, data: Mapping[str, object], *, revision: int | None = None) -> dict:
+        """Make one correction (``{"op": ...}``, see ``tabapp.corrections``) and re-solve.
+
+        A correction that would change nothing returns the view as it is, with no history
+        entry. ``revision``: see ``_check_revision``.
+        """
         with self._lock:
             if self._loaded is None:
                 raise SessionError("Open a piece first.")
+            self._check_revision(revision)
             try:
                 correction = parse_correction(data)
             except ValueError:
@@ -728,27 +766,46 @@ class Session:
             except OSError as e:
                 incoming.unlink(missing_ok=True)
                 raise _wrapped(f"That correction could not be made: {_reason(e)}") from e
-            pins = {result.id_map[nid]: spot for nid, spot in self._pins.items()
-                    if result.id_map.get(nid) is not None}  # a deleted note's pin goes quietly
+            except Exception as e:
+                # Defensive, as in _load_music: a bug in the edit must never break the session.
+                incoming.unlink(missing_ok=True)
+                raise _wrapped("That correction could not be made.") from e
+            if not result.changed:
+                incoming.unlink(missing_ok=True)
+                return self.view()
+            # A deleted note's pin goes quietly. When two notes become one (two tie chains
+            # joined), the pin of the lower old id wins.
+            pins: Pins = {}
+            for nid in sorted(self._pins):
+                new_id = result.id_map.get(nid)
+                if new_id is not None and new_id not in pins:
+                    pins[new_id] = self._pins[nid]
+            old_score = self._loaded.score
             self._swap_in(incoming, pins, self._undo, clear_redo=True)
-            self._focus_note = correction.focus(result)
+            if correction.focus_on == "neighbour":
+                self._focus_note = _neighbour(old_score, correction.note_id, self._loaded.score)
+                self._focus_only = self._focus_note is not None
+            else:
+                self._focus_note = correction.focus(result)
             if not self._settings.show_notation and not self._edit_hinted:
                 self._edit_hinted = True
                 self._notices.append(_EDIT_HINT)
             log.info("corrected: %s", correction.description)
             return self.view()
 
-    def undo(self) -> dict:
+    def undo(self, *, revision: int | None = None) -> dict:
         """Go back to the piece before the last correction; with nothing to undo, the view as it is."""
         with self._lock:
+            self._check_revision(revision)
             if self._loaded is not None and self._undo:
                 self._restore(self._undo, self._redo)
                 log.info("undid a correction")
             return self.view()
 
-    def redo(self) -> dict:
+    def redo(self, *, revision: int | None = None) -> dict:
         """Make the last undone correction again; with nothing to redo, the view as it is."""
         with self._lock:
+            self._check_revision(revision)
             if self._loaded is not None and self._redo:
                 self._restore(self._redo, self._undo)
                 log.info("redid a correction")
@@ -797,7 +854,7 @@ class Session:
                                            solve_ms=ms, notation=notation)
         self._pins = kept
         self._revision += 1
-        self._focus_note = None
+        self._focus_note, self._focus_only = None, False
         self._note_dropped_pins(len(pins) - len(kept))
 
     def _clear_history(self) -> None:
@@ -900,15 +957,17 @@ class Session:
         now = _mtime(self._external.mscz)
         return now is not None and now != self._external.seen
 
-    def load_external_edit(self) -> dict:
+    def load_external_edit(self, *, revision: int | None = None) -> dict:
         """Load what was saved in MuseScore as the current music; one entry in the undo history.
 
         Pins are cleared (with a notice). All-or-nothing; takes seconds (the conversion),
         without holding the lock. SessionError when nothing is being edited, nothing was
         saved since the last load, or the result cannot be converted or read.
+        ``revision``: see ``_check_revision``.
         """
         with self._lock:
             self._check_open()
+            self._check_revision(revision)
             ext = self._external
             if self._ext_state != "open" or ext is None or self._loaded is None:
                 raise SessionError(_NOT_EDITING)
@@ -1151,6 +1210,22 @@ def _check_pin_input(*values: object) -> None:
     """Pin arguments must be real ints: True == 1 and 1.0 == 1 would otherwise pick a note."""
     if not all(type(v) is int for v in values):
         raise SessionError("That note cannot be pinned there.")
+
+
+def _neighbour(old: Score, deleted: int, new: Score) -> int | None:
+    """The note to focus after ``deleted`` is gone: the nearest in pitch in its column
+    (same onset, not a grace note), else the first note of the next column, else None."""
+    gone = old.by_id(deleted)
+    place = (gone.onset, not gone.grace)  # grace columns come before the main one
+    columns = [[new.by_id(i) for i in m.starting] for m in moments(new)]
+    if not gone.grace:
+        for notes in columns:
+            if (notes[0].onset, not notes[0].grace) == place:
+                return min(notes, key=lambda n: (abs(n.pitch - gone.pitch), n.id)).id
+    for notes in columns:
+        if (notes[0].onset, not notes[0].grace) > place:
+            return min(n.id for n in notes)
+    return None
 
 
 def _has_note(score: Score, note_id: int) -> bool:

@@ -36,7 +36,8 @@ class Correction:
     note_id: int | None = None      # the note it is about (None for key and clef)
     description: str = ""           # for the log: "move note 12 by 1"
     # Which note the page keeps selected: "same" (the note, through the id map), "new"
-    # (the note the edit created) or None (nothing: the popover closes).
+    # (the note the edit created), "neighbour" (a note next to the deleted one, chosen by
+    # the session, focused without its popover) or None (nothing: the popover closes).
     focus_on: str | None = None
 
     def apply(self, src: Path, dst: Path, part: int) -> EditResult:
@@ -94,7 +95,7 @@ def parse_correction(data: object) -> Correction:
             return Correction(set_accidental, {"accidental": accidental}, note_id,
                               f"accidental of note {note_id} to {accidental or 'none'}", "same")
     elif op == "delete" and keys == {"op", "note_id"}:
-        return Correction(delete_note, {}, note_id, f"delete note {note_id}")
+        return Correction(delete_note, {}, note_id, f"delete note {note_id}", "neighbour")
     elif op == "add" and keys == {"op", "note_id", "direction"}:
         direction = data["direction"]
         if isinstance(direction, str) and direction in _THIRD:

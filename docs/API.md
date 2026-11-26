@@ -159,10 +159,28 @@ POST /api/instrument
 400 {"error": "This file has no part 3."}
 ```
 
+### Commands for a version of the music: `revision`
+
+The commands that name notes or act on the music as drawn (`POST /api/pin`, `/api/unpin`,
+`/api/clear-pins`, `/api/edit`, `/api/undo`, `/api/redo`, `/api/external/load`) may carry
+`"revision": <document.revision the page last drew>` in their JSON body. When the music has
+changed since (a scan result, a MuseScore load or a correction arrived), the command is
+refused and nothing changes:
+
+```
+POST /api/edit
+{"op": "delete", "note_id": 4, "revision": 6}
+400 {"error": "The piece changed. Try again."}
+```
+
+The page then fetches `GET /api/state` and redraws. Without `revision` (an empty body, or
+a caller such as a test or the bridge) no check is made; a value that is not the current
+revision as a JSON integer is refused the same way.
+
 ### POST /api/pin
 
 Forces one note onto a string and fret (fret relative to the capo) and re-solves.
-All three values must be JSON integers.
+All three values must be JSON integers. Optional `revision` (above).
 
 ```
 POST /api/pin
@@ -181,6 +199,7 @@ POST /api/pin
 ### POST /api/unpin
 
 Lets the solver choose for that note again. Unpinning a note that is not pinned is a no-op.
+Optional `revision`.
 
 ```
 POST /api/unpin
@@ -190,7 +209,7 @@ POST /api/unpin
 
 ### POST /api/clear-pins
 
-Removes every pin and re-solves. Body: `{}` or empty.
+Removes every pin and re-solves. Body: `{}`, `{"revision": n}` or empty.
 
 ```
 POST /api/clear-pins
@@ -221,7 +240,7 @@ POST /api/display
 Makes one correction to the open piece's music (fixing scanner mistakes): `Session.edit`,
 checked by `parse_correction` in `src/tabapp/corrections.py`, carried out on the session's
 copy of the file by `src/tabsolver/musicxml_edit.py`. The body is one JSON object with
-exactly the keys of its `op`:
+exactly the keys of its `op`, plus the optional `revision` (see above):
 
 | `op` | Other keys | Does |
 | --- | --- | --- |
@@ -232,12 +251,18 @@ exactly the keys of its `op`:
 | `"delete"` | `note_id` | Removes the note; a lone note becomes a rest of the same length, so nothing else moves |
 | `"add"` | `note_id`, `direction`: `"above"` or `"below"` | Adds a chord note a third above or below, with the note's length, voice and stem |
 
-After every correction each note's pitch is worked out again from the clef, key signature
-and printed accidentals. All-or-nothing like every command: the edited file is read and
-solved before anything changes. Pins follow their notes through the edit (a deleted note's
-pin goes; a pin that no longer fits is dropped with the usual notice). The state before it
-goes on the undo history (`edits`; at most 50), the redo history is cleared,
-`document.revision` rises by one and `focus_note` says which note to keep selected. When
+After a correction the pitches it affects are worked out again from the clef, key
+signature and printed accidentals (each staff has its own accidentals); a note the
+correction does not reach keeps its pitch exactly, even where the file's stored pitch
+disagrees with its signs. A correction that would change nothing (the key or clef the
+piece already has, the accidental the note already prints) returns the view unchanged and
+adds no history. All-or-nothing like every command: the edited file is read and solved
+before anything changes; an unexpected failure is `That correction could not be made.`
+Pins follow their notes through the edit (a deleted note's pin goes; when two notes become
+one, because an edit joined two tie chains, the pin of the lower old id wins; a pin that no
+longer fits is dropped with the usual notice). The state before it goes on the undo
+history (`edits`; at most 50), the redo history is cleared, `document.revision` rises by
+one, and `focus_note` / `focus_only` say which note to keep selected. When
 `display.show_notation` is off, the first correction of a document adds the notice
 `Turn on "Show sheet music" to see what you are correcting.`
 
@@ -251,6 +276,7 @@ goes on the undo history (`edits`; at most 50), the redo history is cleared,
 | Adding a note the chord already has (same line and octave) | `That chord already has this note.` |
 | Moving outside octaves 0 to 9 | `That note cannot go any lower.` / `That note cannot go any higher.` |
 | A body that is not a JSON object | `Bad request.` |
+| `revision` is not the current one | `The piece changed. Try again.` |
 
 ```
 POST /api/edit
@@ -266,7 +292,7 @@ POST /api/edit
 
 Goes back to the piece (file and pins) as it was before the last correction, re-reads and
 re-solves it; the current state goes on the redo history. With nothing to undo it returns
-the view unchanged. Body: `{}` or empty.
+the view unchanged. Body: `{}`, `{"revision": n}` or empty.
 
 ```
 POST /api/undo
@@ -276,7 +302,7 @@ POST /api/undo
 ### POST /api/redo
 
 Makes the last undone correction again (restores the file and pins it left). With nothing
-to redo it returns the view unchanged. Body: `{}` or empty.
+to redo it returns the view unchanged. Body: `{}`, `{"revision": n}` or empty.
 
 ```
 POST /api/redo
@@ -321,6 +347,7 @@ piece exactly as a correction is loaded: all-or-nothing, one entry in the undo h
 Pins are cleared (note ids cannot be matched across an outside edit), with the notice
 `Loaded your changes from MuseScore. Pins were cleared because the notes may have
 changed.` (the second sentence only when there were pins). The hand-off stays open.
+Optional body `{"revision": n}` (see above).
 
 Refusals: `Nothing is being edited in MuseScore.`; `No saved changes were found. In
 MuseScore press Ctrl+S, then try again.`; `Your changes are already being loaded.`; the
@@ -417,7 +444,8 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `edits.can_undo` | bool | **Undo** is possible |
 | `edits.can_redo` | bool | **Redo** is possible (an undone correction, until a new correction is made) |
 | `external` | object | The "Edit in MuseScore" hand-off (see [below](#external)) |
-| `focus_note` | int or null | One-shot, like `notices`: after a correction, the note the page keeps selected (its popover re-anchors to it): the same note after a move or an accidental change (its new id), the new note after an add; `null` after a delete, a key or clef change, undo and redo, and in every other view |
+| `focus_note` | int or null | One-shot, like `notices`: after a correction, the note the page keeps selected (its popover re-anchors to it): the same note after a move or an accidental change (its new id), the new note after an add; after a delete the note keyboard focus goes to (see `focus_only`); `null` after a key or clef change, undo and redo, and in every other view |
+| `focus_only` | bool | One-shot: `true` only after a delete that left a neighbour: `focus_note` is then the nearest remaining note in the deleted note's column (by pitch), else the first note of the next column, and the page moves keyboard focus to it **without** opening its popover. `false` otherwise (after deleting the last note, `focus_note` is `null` and focus goes to the tab) |
 
 ### document
 
@@ -430,6 +458,7 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `document.has_original` | bool | True when the piece came from a scan, so `GET /api/original` works |
 | `document.original_kind` | string or null | `"pdf"` (shown in a frame), `"image"` (shown as a picture), `"unsupported"` (a `.tif`/`.tiff` page, which the window cannot draw: the panel says `This image type cannot be previewed here.`), or `null` without a scan |
 | `document.revision` | int | Counts the versions of the music loaded in this run: rises by one with each document opened (any kind: file, project, sample or scan) and with each correction, undo and redo; never on other commands |
+| `document.id` | int | Which document is open: rises by one each time another document is loaded (a file, the sample, a project, a scan result), never on corrections, undo, redo or a MuseScore load. When it changes the page closes the note popover and drops keyboard corrections still waiting |
 | `document.original_revision` | int or null | The `revision` at which the open document was opened, when it came from a scan (else `null`). The page keys its cached scan preview on it, so two scans with the same file name never share a picture, and a correction does not reload the picture |
 
 ### instrument
@@ -497,6 +526,7 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.notation.key_choices[].fifths` | int | `-7` … `7` (the value sent as `fifths`) |
 | `score.notation.key_choices[].label` | string | e.g. `No sharps or flats (C major / A minor)`, `1 sharp (G major / E minor)`, `3 sharps (A major / F♯ minor)`, `2 flats (B♭ major / G minor)` |
 | `score.notation.clef_choice` | string | `"treble"`, `"treble8"`, `"bass"`, or `"other"` for any other clef and when the file has none (the select then shows a disabled `As in the file`) |
+| `score.notation.clef_hint` | string or null | Shown under the Clef select: `With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; the choice only changes how the music is drawn.` when the instrument reads plain treble an octave down (every preset, and custom tunings) and Octave is Auto; else `null` |
 | `score.notation.clef_choices` | list | The clefs the player can choose |
 | `score.notation.clef_choices[].id` | string | `"treble"`, `"treble8"` or `"bass"` (the value sent as `clef`) |
 | `score.notation.clef_choices[].label` | string | `Treble`, `Treble, sounding an octave lower (guitar)`, `Bass` |

@@ -11,10 +11,11 @@ from those. This module holds the pure rules, shared by the sheet-music view
 - ``printed_accidentals``: the accidentals a note needs, from its alterations;
 - ``derive_alters``: the alterations, from the printed accidentals.
 
-Both directions use the usual engraving rule: per measure and per (step, octave), the
-alteration in force starts from the key signature; a printed accidental changes it for
-the rest of the measure; an element that only continues a tie prints nothing but its
-alteration is in force on its line for the rest of its measure. Notes are taken in time
+Both directions use the usual engraving rule: per measure and per (staff, step,
+octave), the alteration in force starts from the key signature in force at the note; a
+printed accidental changes it for the rest of the measure on its own staff; an element
+that only continues a tie prints nothing but its alteration is in force on its line for
+the rest of its measure. Notes are taken in time
 order within a measure (document order breaks ties). Standard library only.
 """
 
@@ -47,6 +48,7 @@ class Spelled(Protocol):
     step: str            # "A".."G"
     octave: int
     alter: int
+    staff: int           # 1 when the file gives none
 
 
 def key_alterations(fifths: int) -> dict[str, int]:
@@ -84,34 +86,34 @@ def _time_order(notes: Sequence[Spelled]) -> list[int]:
     return sorted(range(len(notes)), key=lambda i: (notes[i].measure_index, notes[i].onset, i))
 
 
-def _key_of(keys: Sequence[int], measure_index: int) -> dict[str, int]:
-    return key_alterations(keys[measure_index]) if measure_index < len(keys) else {}
+def _spot(w: Spelled) -> tuple[int, str, int]:
+    # WHY the staff: in printed music an accidental holds on its own staff only, so a
+    # sharp on staff 1 says nothing about the same line of staff 2.
+    return (w.staff, w.step, w.octave)
 
 
 def printed_accidentals(notes: Sequence[Spelled], continues: Sequence[bool],
                         keys: Sequence[int]) -> list[str | None]:
     """The accidental each note needs, worked out from its alteration.
 
-    ``continues[i]`` is True for an element that only continues a tie; ``keys[m]`` is the
-    key signature (fifths) in force in measure ``m`` (none beyond the list). A note whose
-    alteration differs from the one in force gets the sign for its own; an alteration
-    with no sign (beyond a double sharp or flat) gets None.
+    ``continues[i]`` is True for an element that only continues a tie; ``keys[i]`` is the
+    key signature (fifths) in force at note ``i``. A note whose alteration differs from
+    the one in force (on its staff, line and octave, in its measure) gets the sign for its
+    own; an alteration with no sign (beyond a double sharp or flat) gets None.
     """
     result: list[str | None] = [None] * len(notes)
-    in_force: dict[tuple[str, int], int] = {}
-    key: dict[str, int] = {}
+    in_force: dict[tuple[int, str, int], int] = {}
     current = -1
     for i in _time_order(notes):
         w = notes[i]
         if w.measure_index != current:
             current = w.measure_index
-            key = _key_of(keys, current)
             in_force = {}
-        spot = (w.step, w.octave)
+        spot = _spot(w)
         if continues[i]:  # no sign, but its alteration now holds
             in_force[spot] = w.alter
             continue
-        if w.alter != in_force.get(spot, key.get(w.step, 0)):
+        if w.alter != in_force.get(spot, key_alterations(keys[i]).get(w.step, 0)):
             result[i] = ACCIDENTAL_OF_ALTER.get(w.alter)
             in_force[spot] = w.alter
     return result
@@ -123,25 +125,24 @@ def derive_alters(notes: Sequence[Spelled], printed: Sequence[str | None],
 
     ``printed[i]`` is the note's printed accidental (a name in ``ALTER_OF_ACCIDENTAL``) or
     None; ``previous[i]`` is the index of the element a tie continuation continues, else
-    None. A printed accidental gives its alteration and puts it in force for the rest of
-    the measure on that (step, octave); a note without one takes the alteration in force
-    (from the key signature if nothing else); a continuation takes the alteration of the
-    element it continues, which is then in force on its line. The notes' own ``alter`` is
-    not read, except for a continuation whose predecessor comes later in time (a broken
-    file), which keeps its own.
+    None; ``keys[i]`` is the key signature in force at note ``i``. A printed accidental
+    gives its alteration and puts it in force for the rest of the measure on that staff,
+    line and octave; a note without one takes the alteration in force (from the key
+    signature if nothing else); a continuation takes the alteration of the element it
+    continues, which is then in force on its line. The notes' own ``alter`` is not read,
+    except for a continuation whose predecessor comes later in time (a broken file),
+    which keeps its own.
     """
     result = [w.alter for w in notes]
     done: set[int] = set()
-    in_force: dict[tuple[str, int], int] = {}
-    key: dict[str, int] = {}
+    in_force: dict[tuple[int, str, int], int] = {}
     current = -1
     for i in _time_order(notes):
         w = notes[i]
         if w.measure_index != current:
             current = w.measure_index
-            key = _key_of(keys, current)
             in_force = {}
-        spot = (w.step, w.octave)
+        spot = _spot(w)
         before = previous[i]
         if before is not None:
             alter = result[before] if before in done else w.alter
@@ -150,7 +151,7 @@ def derive_alters(notes: Sequence[Spelled], printed: Sequence[str | None],
             alter = ALTER_OF_ACCIDENTAL[printed[i]]
             in_force[spot] = alter
         else:
-            alter = in_force.get(spot, key.get(w.step, 0))
+            alter = in_force.get(spot, key_alterations(keys[i]).get(w.step, 0))
         result[i] = alter
         done.add(i)
     return result

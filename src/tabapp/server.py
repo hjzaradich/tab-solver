@@ -310,17 +310,24 @@ class _Handler(BaseHTTPRequestHandler):
     def _cmd_instrument(self) -> dict:
         return self.server.session.set_instrument(self._json_body())
 
+    def _revision(self) -> object:
+        """The ``revision`` a command names (the document.revision the page last drew), or
+        None; an empty body names none. The session refuses a stale one."""
+        if not self._body.strip():
+            return None
+        return self._json_body().get("revision")
+
     def _cmd_pin(self) -> dict:
         # Non-integers are rejected by Session (a 400), so they are not checked here.
         note_id, string, fret = self._json_fields("note_id", "string", "fret")
-        return self.server.session.pin(note_id, string, fret)
+        return self.server.session.pin(note_id, string, fret, revision=self._revision())
 
     def _cmd_unpin(self) -> dict:
         (note_id,) = self._json_fields("note_id")
-        return self.server.session.unpin(note_id)
+        return self.server.session.unpin(note_id, revision=self._revision())
 
     def _cmd_clear_pins(self) -> dict:
-        return self.server.session.clear_pins()
+        return self.server.session.clear_pins(revision=self._revision())
 
     def _cmd_display(self) -> dict:
         # The session checks the values (a 400 with a sentence); only "is it an object" is ours.
@@ -328,13 +335,15 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _cmd_edit(self) -> dict:
         # The session checks every field of the correction (a 400 with a sentence).
-        return self.server.session.edit(self._json_body())
+        data = self._json_body()
+        revision = data.pop("revision", None)
+        return self.server.session.edit(data, revision=revision)
 
     def _cmd_undo(self) -> dict:
-        return self.server.session.undo()
+        return self.server.session.undo(revision=self._revision())
 
     def _cmd_redo(self) -> dict:
-        return self.server.session.redo()
+        return self.server.session.redo(revision=self._revision())
 
     # The MuseScore hand-off: no route takes a path; the files are the session's own.
 
@@ -345,7 +354,7 @@ class _Handler(BaseHTTPRequestHandler):
         return self.server.session.start_external_edit()
 
     def _cmd_external_load(self) -> dict:
-        return self.server.session.load_external_edit()
+        return self.server.session.load_external_edit(revision=self._revision())
 
     def _cmd_external_end(self) -> dict:
         return self.server.session.end_external_edit()

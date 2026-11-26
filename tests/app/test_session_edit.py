@@ -104,7 +104,7 @@ def test_accidental(session):
 
 def test_delete_the_grace_note_and_undo(session):
     v = session.edit({"op": "delete", "note_id": 12})
-    assert v["score"]["stats"]["notes"] == 14 and v["focus_note"] is None
+    assert v["score"]["stats"]["notes"] == 14 and v["focus_note"] == 12  # the E5 after it
     v = session.undo()
     assert v["score"]["stats"]["notes"] == 15 and v["focus_note"] is None
     assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
@@ -269,12 +269,41 @@ def test_a_new_correction_clears_redo(session):
 
 def test_history_holds_at_most_50(session):
     for i in range(51):
-        v = session.edit({"op": "key", "fifths": i % 2})
+        v = session.edit({"op": "key", "fifths": (i + 1) % 2})
     assert v["edits"]["count"] == 50
     for _ in range(50):
         v = session.undo()
     assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
-    assert v["score"]["notation"]["key"] == 0  # the first correction (to 0) is out of reach
+    assert v["score"]["notation"]["key"] == 1  # the state before the first correction is out of reach
+
+
+@pytest.mark.parametrize("data", [
+    {"op": "key", "fifths": 0}, {"op": "clef", "clef": "treble"},
+    {"op": "accidental", "note_id": 0, "accidental": None},
+])
+def test_a_correction_that_changes_nothing_adds_no_history(session, data):
+    before, before_source = state(session.view()), source(session)
+    v = session.edit(data)
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
+    assert state(v) == before and source(session) == before_source
+    assert v["document"]["revision"] == 1
+    assert not (session._work_dir / "incoming.musicxml").exists()
+
+
+def test_an_unexpected_engine_error_changes_nothing(session, monkeypatch, caplog):
+    before, before_source = state(session.view()), source(session)
+
+    def broken(self, src, dst, part):
+        dst.write_text("half", encoding="utf-8")
+        raise RuntimeError("engine bug")
+    monkeypatch.setattr("tabapp.corrections.Correction.apply", broken)
+    with caplog.at_level(logging.ERROR, logger="tabapp"):
+        with pytest.raises(SessionError, match="^That correction could not be made.$"):
+            session.edit({"op": "move", "note_id": 0, "steps": 1})
+    assert "engine bug" in caplog.text
+    assert state(session.view()) == before and source(session) == before_source
+    assert session.view()["edits"]["count"] == 0
+    assert not (session._work_dir / "incoming.musicxml").exists()
 
 
 def test_opening_clears_history(session):
@@ -308,7 +337,7 @@ def test_focus_note_is_one_shot(session):
     assert session.view()["focus_note"] is None
     assert session.edit({"op": "move", "note_id": 13, "steps": -1})["focus_note"] == 13
     assert session.view()["focus_note"] is None
-    assert session.edit({"op": "delete", "note_id": 0})["focus_note"] is None
+    assert session.edit({"op": "delete", "note_id": 0})["focus_note"] == 3  # the F3 under it
     assert session.edit({"op": "move", "note_id": 12, "steps": 1})["focus_note"] == 12
     assert session.undo()["focus_note"] is None
     assert session.redo()["focus_note"] is None
@@ -368,6 +397,90 @@ def test_each_correction_is_logged(session, caplog):
     lines = [r.getMessage() for r in caplog.records]
     assert "corrected: move note 12 by 1" in lines and "corrected: key -1" in lines
     assert "undid a correction" in lines and "redid a correction" in lines
+
+
+CHANGED = "^The piece changed. Try again.$"
+
+
+@pytest.mark.parametrize("command", [
+    lambda s, r: s.edit({"op": "move", "note_id": 0, "steps": 1}, revision=r),
+    lambda s, r: s.undo(revision=r), lambda s, r: s.redo(revision=r),
+    lambda s, r: s.pin(0, 2, 5, revision=r), lambda s, r: s.unpin(0, revision=r),
+    lambda s, r: s.clear_pins(revision=r),
+])
+def test_a_command_for_another_revision_is_refused(session, command):
+    session.edit({"op": "key", "fifths": 1})
+    session.undo()
+    session.pin(0, 2, 5)
+    revision = session.view()["document"]["revision"]
+    before, before_source = state(session.view()), source(session)
+    for stale in (revision - 1, revision + 1, str(revision), True):
+        with pytest.raises(SessionError, match=CHANGED):
+            command(session, stale)
+    assert state(session.view()) == before and source(session) == before_source
+    command(session, revision)  # the right one is accepted
+
+
+def test_document_id_changes_only_when_another_piece_opens(session, tmp_path):
+    v = session.view()
+    assert v["document"]["id"] == 1
+    v = session.edit({"op": "key", "fifths": 1})
+    assert (v["document"]["id"], v["document"]["revision"]) == (1, 2)
+    v = session.undo()
+    assert (v["document"]["id"], v["document"]["revision"]) == (1, 3)
+    assert session.open_path(STUDY)["document"]["id"] == 2
+    name, data = session.export("project")
+    (tmp_path / name).write_bytes(data)
+    assert session.open_path(tmp_path / name)["document"]["id"] == 3
+
+
+@pytest.mark.parametrize("deleted, focus", [
+    (6, 6),     # E4 of the chord C4 E4 G4 C5 E5: the nearest in its column, G4 (was 7)
+    (2, 2),     # A5 alone in its column: the next column's first note, G5 (was 3)
+    (12, 12),   # the grace note: the next column, E5 (was 13)
+    (14, None),  # the last note: nothing after it, focus goes to the tab
+])
+def test_after_a_delete_focus_goes_to_a_neighbour(session, deleted, focus):
+    v = session.edit({"op": "delete", "note_id": deleted})
+    assert v["focus_note"] == focus and v["focus_only"] is (focus is not None)
+    assert session.view()["focus_only"] is False
+    if focus is not None:
+        old = {6: 7, 2: 3, 12: 13}[deleted]
+        assert note(v, focus)["name"] == names(session.undo())[old]
+
+
+def test_focus_only_is_false_after_other_corrections(session):
+    assert session.view()["focus_only"] is False
+    assert session.edit({"op": "move", "note_id": 0, "steps": 1})["focus_only"] is False
+
+
+def test_when_two_notes_join_the_lower_ids_pin_wins(tmp_path):
+    p = tmp_path / "broken-tie.musicxml"
+    p.write_text(TWO_PART_SCORE.format(
+        p1=xml_note("C", 5, 2, tie="start") + xml_note("D", 5, 2, tie="stop") + xml_note("E", 5), p2=""),
+        encoding="utf-8")
+    s = Session()
+    try:
+        v = s.open_path(p)
+        first = spare_spot(v, 0)
+        s.pin(0, *first)
+        s.pin(1, *spare_spot(s.view(), 1))
+        v = s.edit({"op": "move", "note_id": 1, "steps": -1})
+        assert v["pins"] == {"0": list(first)}
+    finally:
+        s.close()
+
+
+CLEF_HINT = ('With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; '
+             "the choice only changes how the music is drawn.")
+
+
+def test_clef_hint_only_when_auto_reads_treble_an_octave_down(session):
+    assert session.view()["score"]["notation"]["clef_hint"] == CLEF_HINT
+    assert session.set_instrument({"octave_shift": 0})["score"]["notation"]["clef_hint"] is None
+    assert session.set_instrument({"octave_shift": None})["score"]["notation"]["clef_hint"] == CLEF_HINT
+    v = session.set_instrument({"preset": None, "tuning": "C4 E4 G4", "octave_shift": None})
+    assert v["score"]["notation"]["clef_hint"] == CLEF_HINT  # a custom tuning reads like a guitar
 
 
 def test_project_keeps_the_corrections(session, tmp_path):

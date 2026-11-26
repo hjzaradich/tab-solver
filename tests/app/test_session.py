@@ -14,7 +14,7 @@ from tabapp.settings import Settings, data_dir
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
-             "display", "edits", "focus_note", "external"}
+             "display", "edits", "focus_note", "focus_only", "external"}
 
 @pytest.fixture
 def session():
@@ -76,7 +76,7 @@ def test_empty_session_view(session, monkeypatch):
                             "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
     assert v["display"] == {"show_notation": False}
     assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False}
-    assert v["focus_note"] is None
+    assert v["focus_note"] is None and v["focus_only"] is False
 
 
 def test_instrument_view(session):
@@ -99,7 +99,7 @@ def test_open_study(session):
     v = session.open_path(STUDY)
     assert v["document"] == {"name": "study.musicxml", "kind": "musicxml", "parts": v["document"]["parts"],
                              "part": 0, "has_original": False, "original_kind": None,
-                             "revision": 1, "original_revision": None}
+                             "revision": 1, "original_revision": None, "id": 1}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["score"]["stats"]["placed"] == 15
     assert [f["message"] for f in v["score"]["flags"] if f["kind"] == "unplayable"] == [

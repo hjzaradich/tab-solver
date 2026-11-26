@@ -350,3 +350,9 @@ def test_set_musescore_path(session, tmp_path):
         session.set_musescore_path(str(tmp_path / "nope.exe"))
     assert session.set_musescore_path("")["external"]["path"] == ""
     assert Settings.load().musescore_path == ""
+
+
+def test_load_with_a_stale_revision_is_refused(session):
+    revision = session.view()["document"]["revision"]
+    with pytest.raises(SessionError, match="^The piece changed. Try again.$"):
+        session.load_external_edit(revision=revision + 1)

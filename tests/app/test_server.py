@@ -221,6 +221,28 @@ def test_bad_edit_bodies_are_400(srv, body, error):
     assert call(srv, "GET", "/api/state")["edits"]["count"] == 0
 
 
+@pytest.mark.parametrize("path, body", [
+    ("/api/edit", {"op": "move", "note_id": 0, "steps": 1}), ("/api/undo", {}), ("/api/redo", {}),
+    ("/api/pin", {"note_id": 0, "string": 2, "fret": 5}), ("/api/unpin", {"note_id": 0}),
+    ("/api/clear-pins", {}), ("/api/external/load", {}),
+])
+def test_commands_for_a_stale_revision_are_refused(srv, path, body):
+    revision = open_sample(srv)["document"]["revision"]
+    r = raw(srv, "POST", path, {**body, "revision": revision + 1})
+    assert (r.status, r.json) == (400, {"error": "The piece changed. Try again."})
+    assert call(srv, "GET", "/api/state")["document"]["revision"] == revision
+
+
+def test_commands_for_the_current_revision_go_through(srv):
+    v = open_sample(srv)
+    v = call(srv, "POST", "/api/edit", {"op": "move", "note_id": 0, "steps": 1, "revision": v["document"]["revision"]})
+    v = call(srv, "POST", "/api/pin", {"note_id": 1, "string": 2, "fret": 8, "revision": v["document"]["revision"]})
+    assert v["pins"] == {"1": [2, 8]}
+    v = call(srv, "POST", "/api/undo", {"revision": v["document"]["revision"]})
+    assert v["edits"]["count"] == 0
+    assert raw(srv, "POST", "/api/undo", b"[1]").status == 400
+
+
 def test_scan_route(srv):
     assert call(srv, "GET", "/api/scan") == {"state": "idle", "message": "", "file": ""}
 

@@ -319,7 +319,8 @@ def _accidentals(notation: Notation, measures: list[dict]) -> list[str | None]:
         return [w.accidental for w in notes]
     # Element i continues a tie when its note's id is not its own index.
     continues = [w.note_id != i for i, w in enumerate(notes)]
-    return printed_accidentals(notes, continues, [m["key"] for m in measures])
+    keys = [measures[w.measure_index]["key"] if w.measure_index < len(measures) else 0 for w in notes]
+    return printed_accidentals(notes, continues, keys)
 
 
 # ---------------------------------------------------------------- columns
