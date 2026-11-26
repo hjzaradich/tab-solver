@@ -108,10 +108,14 @@ def test_dots(tmp_path):
 
 
 def test_grace_note_is_a_small_filled_head_with_one_flag(tmp_path):
-    data = build(tmp_path, [n("D", 5, grace=True, type_="16th") + n("E", 5, 4)], treble())
+    data = build(tmp_path, [n("D", 5, grace=True, type_="16th") + n("E", 5)], treble())
     grace = data.heads[0]
     assert (grace["head"], grace["flags"], grace["grace"]) == ("filled", 1, True)
     assert data.heads[1]["grace"] is False
+    # As printed, a grace note's stem goes up unless the file says otherwise.
+    assert (grace["position"], grace["stem"], data.heads[1]["stem"]) == (6, "up", "down")
+    data = build(tmp_path, [n("D", 5, grace=True, stem="down") + n("E", 5)], treble())
+    assert data.heads[0]["stem"] == "down"
 
 
 # --- stems ---

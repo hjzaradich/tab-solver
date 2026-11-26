@@ -207,8 +207,8 @@ def _stems(notes: Sequence[WrittenNote], notes_in: list[int], positions: list[in
     """Stem direction and stem span per written note.
 
     The notes of one chord (same measure, onset, voice, grace and note value) share one
-    stem. Its direction: the file's, if any note of the chord gives one; else, in a
-    measure with several voices, up for the first voice and down for the others; else
+    stem. Its direction: the file's, if any note of the chord gives one; else up for
+    grace notes; else, in a measure with several voices, up for the first voice and down for the others; else
     away from the head furthest from the middle line (equally far: down). The note at
     the stem's root draws it, with ``stem_span`` = how many positions it passes over the
     other heads; the others get ``stem_span`` None. Whole notes have no stem.
@@ -224,6 +224,8 @@ def _stems(notes: Sequence[WrittenNote], notes_in: list[int], positions: list[in
         given = next((notes[i].stem for i in members if notes[i].stem is not None), None)
         if given is not None:
             direction = given
+        elif notes[members[0]].grace:
+            direction = "up"  # printed music puts grace-note stems up, whatever the pitch
         elif measure in first_voice:
             direction = "up" if voice == first_voice[measure] else "down"
         else:

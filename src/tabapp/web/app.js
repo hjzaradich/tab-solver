@@ -15,7 +15,7 @@
 // scanning · scanner dialog · export menu · opening files · toasts · wiring · start.
 
 import { bridge, exportUrl, getState, originalUrl, post, scanStatus, uploadFile } from "./api.js";
-import { findMoment, findNote, renderTab } from "./tabview.js";
+import { findMoment, findNote, findNoteMarks, renderTab } from "./tabview.js";
 
 // ---------------------------------------------------------------- elements
 
@@ -26,6 +26,7 @@ const els = {
   exportButton: byId("export-button"),
   exportMenu: byId("export-menu"),
   docName: byId("doc-name"),
+  notationToggle: byId("notation-toggle"),
   busy: byId("busy"),
   busyText: byId("busy-text"),
   originalToggle: byId("original-toggle"),
@@ -241,6 +242,7 @@ function renderHeader(v) {
   els.originalToggle.hidden = !(doc && doc.has_original);
   els.originalToggle.setAttribute("aria-pressed", String(originalOpen && !els.originalToggle.hidden));
   els.originalToggle.textContent = originalOpen ? "Hide scan" : "Show scan";
+  els.notationToggle.checked = Boolean(v.display && v.display.show_notation);
 }
 
 function renderInstrument(v) {
@@ -309,6 +311,7 @@ function drawTab() {
     width: lastTabWidth,
     onNoteClick: openPopover,
     selectedNoteId: popover ? popover.noteId : null,
+    showNotation: Boolean(view.display && view.display.show_notation),
   });
 }
 
@@ -398,11 +401,10 @@ function closePopover(returnFocus) {
   }
 }
 
-/** Outline (or not) the drawn note; transient, so render() is not needed for it. */
+/** Outline (or not) the drawn note on both staves; transient, so render() is not needed for it. */
 function setSelected(noteId, selected) {
   if (noteId === null) return;
-  const element = findNote(els.tab, noteId);
-  if (element) element.classList.toggle("is-selected", selected);
+  for (const element of findNoteMarks(els.tab, noteId)) element.classList.toggle("is-selected", selected);
 }
 
 /** After a new view: refill the open popover from it, or close it if its note is gone. */
@@ -977,6 +979,12 @@ function wire() {
   els.originalToggle.addEventListener("click", () => {
     originalOpen = !originalOpen;
     if (view) render(view);
+  });
+  // Always usable (even while a command runs: it queues). The reply's view sets it back
+  // if the server refused; a failed command re-renders the old view, which does the same.
+  els.notationToggle.addEventListener("change", () => {
+    const show = els.notationToggle.checked;
+    runCommand(() => post("/api/display", { show_notation: show }));
   });
   els.instrumentToggle.addEventListener("click", () => toggleDrawer("instrument", els.instrumentToggle));
   els.flagsToggle.addEventListener("click", () => toggleDrawer("flags", els.flagsToggle));

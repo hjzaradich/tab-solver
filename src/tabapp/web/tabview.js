@@ -11,8 +11,18 @@
 //     A measure is never split; one wider than the whole width gets a system to
 //     itself, which scrolls sideways on its own (the page never does).
 //   * Every system but the last is stretched a little to fill the line.
+//   * With the sheet music shown (options.showNotation and view.score.notation), each
+//     system gets a notation staff above the tab, drawn by notationview.js on the same
+//     columns; "extra" moments (rest or tie-only columns) are laid out too, and the
+//     gutter and bar leads widen for clef, key and time signatures. Without it, extra
+//     moments are dropped before layout and the tab is drawn exactly as before.
 //
-// Entry points: renderTab (draw), findNote / findMoment (look up drawn elements).
+// Entry points: renderTab (draw), findNote / findNoteMarks / findMoment (look up drawn
+// elements).
+
+import {
+  columnExtra, drawNotation, inkExtent, keyWidth, leadExtra, minMeasureWidth, prefixWidth, timeWidth,
+} from "./notationview.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -38,6 +48,12 @@ const GRACE_COLUMN = 18;
 const GRACE_TWO_DIGIT_COLUMN = 24;
 const MAX_STRETCH = 1.6;        // a nearly empty line is not stretched across the page
 const HIT_SIZE = 24;            // smallest clickable area around a fret number
+// With the sheet music shown:
+const STAFF_HEIGHT = 40;        // the notation staff, bottom line to top line
+const MIN_ABOVE_STAFF = 18;     // room over the staff for measure numbers and the clef
+const STAFF_TO_TAB = 34;        // least space from the staff's bottom line to the top string
+const LEDGER_TO_TAB = 26;       // least space from the lowest ledger line to the top string
+const INK_TO_TAB = 14;          // least space from any other notation ink to the top string
 
 // ---------------------------------------------------------------- entry points
 
@@ -46,12 +62,16 @@ const HIT_SIZE = 24;            // smallest clickable area around a fret number
  * options.width          — width to wrap to (default: the container's client width)
  * options.onNoteClick    — called as (note, moment, element) on click or Enter/Space
  * options.selectedNoteId — id of the note to outline (its popover is open), or null
+ * options.showNotation   — draw the sheet music above the tab (when the view has it)
  */
 export function renderTab(container, scoreView, options = {}) {
   const width = Math.max(200, Math.floor(options.width || container.clientWidth || 800));
   const labels = scoreView.string_labels;
   const gutter = gutterWidth(labels);
-  const measures = groupMeasures(scoreView.moments).map(measureLayout);
+  const notation = options.showNotation && scoreView.notation ? scoreView.notation : null;
+  // Extra moments hold only rests and tie continuations: without the staff they are not drawn.
+  const moments = notation ? scoreView.moments : scoreView.moments.filter((m) => !m.extra);
+  const measures = groupMeasures(moments).map((m) => measureLayout(m, notation !== null));
   const systems = packSystems(measures, width - gutter - RIGHT_PAD);
   const lastIndex = systems.length - 1;
   const nodes = systems.map((system, i) =>
@@ -63,6 +83,7 @@ export function renderTab(container, scoreView, options = {}) {
       isLast: i === lastIndex,
       onNoteClick: options.onNoteClick,
       selectedNoteId: options.selectedNoteId ?? null,
+      notation,
     }));
   container.replaceChildren(...nodes);
 }
@@ -70,6 +91,12 @@ export function renderTab(container, scoreView, options = {}) {
 /** The drawn element of note `noteId` (fret number or unplaced name), or null. */
 export function findNote(container, noteId) {
   return container.querySelector(`[data-note-id="${Number(noteId)}"]`);
+}
+
+/** Every drawn mark of note `noteId`: its fret number (or name) and its notehead. */
+export function findNoteMarks(container, noteId) {
+  const id = Number(noteId);
+  return [...container.querySelectorAll(`[data-note-id="${id}"], [data-head-id="${id}"]`)];
 }
 
 /** The highlight band of moment `index` (used to scroll to it and flash it), or null. */
@@ -98,17 +125,23 @@ function hasTwoDigitFret(moment) {
   return moment.notes.some((n) => n.placed && n.fret >= 10);
 }
 
-/** True when every note of the moment is a grace note. */
+/** True when the moment has notes and every one is a grace note (an extra moment has none). */
 function isGrace(moment) {
-  return moment.notes.every((n) => n.grace);
+  return moment.notes.length > 0 && moment.notes.every((n) => n.grace);
 }
 
 /**
  * Width of the column at `i`: clamp(26, 26 + 18·log2(1 + 2·gap), 84), where gap is the
  * time in quarter notes to the next moment of the measure (the last moment reuses the
- * previous gap, or 1). Grace columns are narrow. Two-digit frets widen the column.
+ * previous gap, or 1). Grace columns are narrow. Two-digit frets widen the column. With
+ * the sheet music shown, dots and the next column's accidentals add room.
  */
-function columnWidth(moments, i) {
+function columnWidth(moments, i, notation) {
+  const extra = notation ? columnExtra(moments[i], moments[i + 1]) : 0;
+  return baseColumnWidth(moments, i) + extra;
+}
+
+function baseColumnWidth(moments, i) {
   const moment = moments[i];
   const next = moments[i + 1];
   const wide = hasTwoDigitFret(moment) || (next !== undefined && hasTwoDigitFret(next));
@@ -127,24 +160,46 @@ function columnWidth(moments, i) {
   return wide ? Math.max(width, TWO_DIGIT_COLUMN) : width;
 }
 
-/** A measure with its column widths and natural width (lead + columns). */
-function measureLayout(measure) {
-  const widths = measure.moments.map((_, i) => columnWidth(measure.moments, i));
+/**
+ * A measure with its column widths, lead (bar line to first column) and natural width.
+ * With the sheet music: `lead` also holds a time signature and room for a first-column
+ * accidental; `keyWidth` is a key change's width, used only when the measure does not
+ * start a system (a system's opening key is in its prefix, `prefix` wide).
+ */
+function measureLayout(measure, notation) {
+  const widths = measure.moments.map((_, i) => columnWidth(measure.moments, i, notation));
+  let lead = MEASURE_LEAD;
+  let keyChange = 0;
+  let prefix = 0;
+  if (notation) {
+    const first = measure.moments[0];
+    if (widths.length === 1) widths[0] = Math.max(widths[0], minMeasureWidth(measure.moments));
+    lead += timeWidth(first.time) + leadExtra(first);
+    keyChange = first.key_change ? keyWidth(first.key) : 0;
+    prefix = prefixWidth(first.key);
+  }
   const columns = widths.reduce((sum, w) => sum + w, 0);
-  return { ...measure, widths, columns, width: MEASURE_LEAD + columns };
+  return { ...measure, widths, columns, lead, keyChange, prefix, width: lead + columns };
 }
 
-/** Pack measures into systems no wider than `available`; never split a measure. */
+/**
+ * Pack measures into systems no wider than `available` (less the system's prefix);
+ * never split a measure. A measure that does not start its system also needs room
+ * for its key change.
+ */
 function packSystems(measures, available) {
   const systems = [];
   let current = null;
   for (const measure of measures) {
-    if (current && current.width + measure.width <= available) {
+    const inside = measure.width + measure.keyChange;
+    if (current && current.width + inside <= current.available) {
       current.measures.push(measure);
-      current.width += measure.width;
+      current.width += inside;
+      current.leads += measure.lead + measure.keyChange;
       continue;
     }
-    current = { measures: [measure], width: measure.width, available };
+    current = { measures: [measure], width: measure.width, available: available - measure.prefix,
+      leads: measure.lead };
     systems.push(current);
   }
   return systems;
@@ -153,7 +208,7 @@ function packSystems(measures, available) {
 /** Factor by which the columns of `system` are stretched to fill the line. */
 function stretchFactor(system, justify) {
   if (!justify) return 1;
-  const leads = system.measures.length * MEASURE_LEAD;
+  const leads = system.leads;
   const columns = system.width - leads;
   if (columns <= 0 || system.width >= system.available) return 1;
   return Math.min(MAX_STRETCH, (system.available - leads) / columns);
@@ -199,17 +254,34 @@ function svgText(content, attrs, className) {
 function drawSystem(system, ctx) {
   const stringCount = ctx.labels.length;
   const flagRow = hasUnplayable(system) ? FLAG_ROW : 0;
-  const top = MEASURE_ROW + flagRow + maxUnplaced(system) * UNPLACED_ROW + ABOVE_LINES;
+  const staff = ctx.notation ? staffGeometry(system, flagRow) : null;
+  const top = staff ? staff.tabTop : MEASURE_ROW + flagRow + maxUnplaced(system) * UNPLACED_ROW + ABOVE_LINES;
   const bottom = top + (stringCount - 1) * STRING_GAP;
   const height = bottom + BELOW_LINES;
   const factor = stretchFactor(system, ctx.justify);
 
-  // x of every column, measure by measure.
+  // x of every column, measure by measure. With the sheet music, the system opens with
+  // the clef and key (the prefix) and a measure's lead may hold a key or time change.
   const placed = [];
   let x = ctx.gutter;
   const barXs = [x];
-  for (const measure of system.measures) {
-    let colX = x + MEASURE_LEAD;
+  const notationMeasures = [];
+  const leads = new Map();
+  system.measures.forEach((measure, m) => {
+    const barX = x;
+    let startX = x;
+    let lead = MEASURE_LEAD;
+    if (staff) {
+      const keyChange = m === 0 ? 0 : measure.keyChange;
+      if (m === 0) startX += measure.prefix;
+      lead = measure.lead + keyChange;
+      const first = measure.moments[0];
+      leads.set(first, {
+        key: keyChange > 0 ? first.key : null, keyX: startX,
+        time: first.time, timeX: startX + keyChange,
+      });
+    }
+    let colX = startX + lead;
     measure.moments.forEach((moment, i) => {
       const width = measure.widths[i] * factor;
       placed.push({ moment, x: colX, width, firstOfMeasure: i === 0, label: measure.label });
@@ -217,7 +289,9 @@ function drawSystem(system, ctx) {
     });
     x = colX;
     barXs.push(x);
-  }
+    notationMeasures.push({ x0: barX, contentX0: colX - measure.columns * factor - MEASURE_LEAD / 2,
+      x1: x, moments: measure.moments });
+  });
   // The small tolerance keeps rounding errors of a justified line from adding a scrollbar.
   const contentWidth = Math.ceil(x + RIGHT_PAD - 0.01);
   const svgWidth = Math.max(ctx.width, contentWidth);
@@ -229,7 +303,7 @@ function drawSystem(system, ctx) {
     role: "group",
     "aria-label": `Bars ${system.measures[0].label} to ${system.measures[system.measures.length - 1].label}`,
   }, "tab-svg");
-  const geometry = { top, bottom, stringCount };
+  const geometry = { top, bottom, stringCount, bandTop: staff ? staff.staffTop - 10 : top - 8 };
 
   const bands = svg("g", {}, "tab-bands");
   const lines = svg("g", {}, "tab-lines");
@@ -240,6 +314,26 @@ function drawSystem(system, ctx) {
   for (const col of placed) drawBands(bands, col, geometry);
   drawStrings(lines, ctx, geometry, x);
   drawBarLines(lines, barXs, geometry, ctx.isLast);
+  if (staff) {
+    drawNotation({ lines, marks, notes }, placed, {
+      staffTop: staff.staffTop,
+      staffBottom: staff.staffTop + STAFF_HEIGHT,
+      startX: ctx.gutter,
+      endX: x,
+      barXs,
+      tabBottom: bottom,
+      isLast: ctx.isLast,
+      prefixX: ctx.gutter,
+      prefixKey: system.measures[0].moments[0].key,
+      measures: notationMeasures,
+      leads,
+    }, {
+      notation: ctx.notation,
+      selectedNoteId: ctx.selectedNoteId,
+      labelFor: noteLabel,
+      activate: (element, note, moment) => attachActivation(element, note, moment, ctx.onNoteClick),
+    });
+  }
   for (const col of placed) {
     if (col.firstOfMeasure) drawMeasureNumber(marks, col);
     if (col.moment.flag === "close_call") drawCloseCall(marks, col, geometry);
@@ -254,14 +348,30 @@ function drawSystem(system, ctx) {
   return wrapper;
 }
 
+/**
+ * Where the notation staff and the tab go in a system with the sheet music:
+ * {staffTop, tabTop}. The staff sits under the measure numbers (and flag marks), as
+ * high as its highest note needs; the tab starts below the staff's lowest ink, its
+ * lowest ledger line and any stacked unplaced notes.
+ */
+function staffGeometry(system, flagRow) {
+  const moments = system.measures.flatMap((m) => m.moments);
+  const ink = inkExtent(moments);
+  const staffTop = MEASURE_ROW + flagRow + Math.max(MIN_ABOVE_STAFF, ink.above + 8);
+  const unplaced = maxUnplaced(system);
+  const unplacedRoom = unplaced > 0 ? ink.below + 6 + unplaced * UNPLACED_ROW + ABOVE_LINES : 0;
+  const gap = Math.max(STAFF_TO_TAB, ink.ledgerBelow + LEDGER_TO_TAB, ink.below + INK_TO_TAB, unplacedRoom);
+  return { staffTop, tabTop: staffTop + STAFF_HEIGHT + gap };
+}
+
 /** The pulse band every column has (for the Problems panel), and the unplayable tint. */
 function drawBands(group, col, g) {
   const half = isGrace(col.moment) ? 8 : 12;
   const attrs = {
     x: col.x - half,
-    y: g.top - 8,
+    y: g.bandTop,
     width: half * 2,
-    height: g.bottom - g.top + 16,
+    height: g.bottom + 8 - g.bandTop,
     rx: 4,
   };
   if (col.moment.flag === "unplayable") {
@@ -368,12 +478,10 @@ function placedNote(note, col, g, ctx) {
   if (note.id === ctx.selectedNoteId) classes.push("is-selected");
 
   const where = `string ${note.string} fret ${note.fret}`;
-  const label = `${note.name}, ${where}${note.grace ? ", grace note" : ""}${note.pinned ? ", pinned" : ""}`
-    + flagSuffix(col.moment, ", ");
   const button = svg("g", {
     role: "button",
     tabindex: 0,
-    "aria-label": label,
+    "aria-label": noteLabel(note, col.moment),
     "data-note-id": note.id,
   }, classes.join(" "));
   const tip = svg("title");
@@ -407,7 +515,7 @@ function unplacedNote(note, col, g, stackIndex, ctx) {
   const button = svg("g", {
     role: "button",
     tabindex: 0,
-    "aria-label": `${note.name}, cannot be placed` + flagSuffix(col.moment, ", "),
+    "aria-label": noteLabel(note, col.moment),
     "data-note-id": note.id,
   }, classes.join(" "));
   const tip = svg("title");
@@ -427,6 +535,17 @@ function unplacedNote(note, col, g, stackIndex, ctx) {
     "tab-strike"));
   attachActivation(button, note, col.moment, ctx.onNoteClick);
   return button;
+}
+
+/**
+ * What a screen reader says for a note: "E4, string 1 fret 0, pinned, Close call", or
+ * "E7, cannot be placed, Out of range". Its notehead in the sheet music says the same.
+ */
+function noteLabel(note, moment) {
+  if (!note.placed) return `${note.name}, cannot be placed` + flagSuffix(moment, ", ");
+  const where = `string ${note.string} fret ${note.fret}`;
+  return `${note.name}, ${where}${note.grace ? ", grace note" : ""}${note.pinned ? ", pinned" : ""}`
+    + flagSuffix(moment, ", ");
 }
 
 /** Click, Enter or Space on a note element calls onNoteClick(note, moment, element). */

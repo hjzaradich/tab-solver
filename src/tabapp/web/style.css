@@ -347,6 +347,73 @@ body.is-busy .field select:disabled {
 
 .panel-toggle { display: none; }
 
+/* "Show sheet music": a real checkbox, drawn as a switch. The input stays in the page
+   (only made invisible over the track), so it keeps keyboard focus, Space and labels. */
+.switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  height: 32px;
+  padding: 0 4px;
+  color: var(--ink-soft);
+  font-size: 13.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.switch input {
+  position: absolute;
+  left: 4px;
+  width: 30px;
+  height: 18px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.switch-track {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--control-hover);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s ease;
+}
+
+.switch input:checked + .switch-track {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+.switch input:checked + .switch-track .switch-thumb {
+  background: var(--on-accent);
+  transform: translateX(12px);
+}
+
+.switch input:focus-visible + .switch-track {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.switch:hover .switch-track { border-color: var(--bar); }
+
 /* ------------------------------------------------------------------ banners */
 
 .scan-banner {
@@ -675,6 +742,98 @@ body.is-busy .field select:disabled {
   18% { fill-opacity: 0.32; }
   100% { fill-opacity: 0; }
 }
+
+/* ------------------------------------------------------------------ sheet music (notationview.js) */
+
+.nv-staff,
+.nv-ledger {
+  stroke: var(--bar);
+  stroke-width: 1;
+  shape-rendering: crispEdges;
+}
+
+.nv-ledger { stroke: var(--ink-soft); }
+
+.nv-system {
+  stroke: var(--bar);
+  stroke-width: 1.5;
+  shape-rendering: crispEdges;
+}
+
+.nv-head,
+.nv-ink,
+.nv-flag,
+.nv-tie,
+.nv-rest { fill: var(--ink); }
+
+.nv-hole { fill: var(--sheet); }
+
+.nv-stem {
+  stroke: var(--ink);
+  stroke-width: 1.2;
+}
+
+.nv-rest-line {
+  stroke: var(--ink);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.nv-clef,
+.nv-accidental,
+.nv-rest-glyph {
+  fill: var(--ink);
+  font-family: "Segoe UI Symbol", "Noto Music", "Bravura Text", "Apple Symbols", "Symbola", serif;
+}
+
+.nv-clef-letter {
+  fill: var(--ink);
+  font: italic 700 18px Georgia, serif;
+}
+
+.nv-clef-eight {
+  fill: var(--ink);
+  font: 600 10px Georgia, serif;
+}
+
+.nv-clef.is-assumed,
+.nv-clef-letter.is-assumed,
+.nv-clef-eight.is-assumed { fill: var(--muted); }
+
+.nv-accidental-text {
+  fill: var(--ink);
+  font: 600 14px Georgia, serif;
+}
+
+.nv-time {
+  fill: var(--ink);
+  font: 700 28px "Times New Roman", Times, serif;
+}
+
+.nv-note { cursor: pointer; outline: none; }
+
+.nv-select { fill: none; stroke: none; }
+
+.nv-note:hover .nv-select { fill: var(--halo-hover); }
+
+.nv-note.is-selected .nv-select {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.nv-note.is-pinned .nv-head,
+.nv-note.is-pinned .nv-ink,
+.nv-note.is-pinned .nv-flag,
+.nv-note.is-pinned .nv-tie,
+.nv-note.is-pinned .nv-accidental { fill: var(--accent); }
+.nv-note.is-pinned .nv-stem { stroke: var(--accent); }
+
+.nv-note.is-unplaced .nv-head,
+.nv-note.is-unplaced .nv-ink,
+.nv-note.is-unplaced .nv-flag,
+.nv-note.is-unplaced .nv-tie,
+.nv-note.is-unplaced .nv-accidental { fill: var(--danger); }
+.nv-note.is-unplaced .nv-stem { stroke: var(--danger); }
 
 /* ------------------------------------------------------------------ empty state */
 
@@ -1046,7 +1205,7 @@ body.is-busy .field select:disabled {
   .spinner { animation-duration: 2.4s; }
   /* No fade: the column lights up, then goes back (still ends, so the class is removed). */
   .tab-pulse.is-pulsing { animation: pulse-still 1.4s steps(1, end) 1; }
-  .side-left, .side-right, .toast { transition: none; }
+  .side-left, .side-right, .toast, .switch-track, .switch-thumb { transition: none; }
 }
 
 @keyframes pulse-still {
