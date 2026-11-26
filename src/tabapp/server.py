@@ -42,6 +42,10 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/edit"): "_cmd_edit",
     ("POST", "/api/undo"): "_cmd_undo",
     ("POST", "/api/redo"): "_cmd_redo",
+    ("GET", "/api/external"): "_cmd_external",
+    ("POST", "/api/external/start"): "_cmd_external_start",
+    ("POST", "/api/external/load"): "_cmd_external_load",
+    ("POST", "/api/external/end"): "_cmd_external_end",
     ("GET", "/api/export"): "_cmd_export",
     ("GET", "/api/original"): "_cmd_original",
 }
@@ -331,6 +335,20 @@ class _Handler(BaseHTTPRequestHandler):
 
     def _cmd_redo(self) -> dict:
         return self.server.session.redo()
+
+    # The MuseScore hand-off: no route takes a path; the files are the session's own.
+
+    def _cmd_external(self) -> dict:
+        return self.server.session.external_status()
+
+    def _cmd_external_start(self) -> dict:
+        return self.server.session.start_external_edit()
+
+    def _cmd_external_load(self) -> dict:
+        return self.server.session.load_external_edit()
+
+    def _cmd_external_end(self) -> dict:
+        return self.server.session.end_external_edit()
 
     def _cmd_export(self) -> None:
         fmt = (self._query.get("format") or [""])[0]

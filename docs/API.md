@@ -283,6 +283,66 @@ POST /api/redo
 200 <view>
 ```
 
+### POST /api/external/start
+
+**Edit in MuseScore…**: `Session.start_external_edit`. Converts the open piece to
+`<work dir>/musescore-<n>/Tab Solver edit.mscz` with MuseScore's headless converter (5–7 s;
+the session lock is not held meanwhile and `external.state` is `"starting"`), then opens
+MuseScore's window on that file and answers with `external.state == "open"`. A second call
+while a hand-off is starting or open returns the view unchanged. Body: `{}` or empty; no
+path is ever sent: the files are the session's own.
+
+Refusals: `Open a piece first.`; `Editing in MuseScore needs the free program MuseScore
+Studio, which was not found on this computer. Install it, then try again.`; `MuseScore could
+not convert the piece.`; `MuseScore took too long and was stopped.`; `MuseScore could not be
+started: <reason>`; `Tab Solver is closing.` After a refusal the state is `"idle"`.
+
+```
+POST /api/external/start
+200 <view>        (external.state == "open")
+```
+
+### GET /api/external
+
+The hand-off alone (`Session.external_status`), for polling every 2 seconds while
+`external.state` is not `"idle"`. Never consumes notices.
+
+```
+GET /api/external
+200 {"state": "open", "changed": true, "message": "Editing in MuseScore. Save there with Ctrl+S, then load your changes here."}
+```
+
+### POST /api/external/load
+
+**Load changes**: `Session.load_external_edit`. Converts the saved `.mscz` back to
+`back-<k>.musicxml` in the same folder (seconds, without the lock) and loads it as the open
+piece exactly as a correction is loaded: all-or-nothing, one entry in the undo history
+(`edits`), redo cleared, `document.revision` + 1, the document's name, kind and scan stay.
+Pins are cleared (note ids cannot be matched across an outside edit), with the notice
+`Loaded your changes from MuseScore. Pins were cleared because the notes may have
+changed.` (the second sentence only when there were pins). The hand-off stays open.
+
+Refusals: `Nothing is being edited in MuseScore.`; `No saved changes were found. In
+MuseScore press Ctrl+S, then try again.`; `Your changes are already being loaded.`; the
+converter's refusals above; `MuseScore's result could not be read: <reason>`. Nothing
+changes after a refusal.
+
+```
+POST /api/external/load
+200 <view>        (edits.can_undo == true, external.changed == false)
+```
+
+### POST /api/external/end
+
+**Done**: `Session.end_external_edit`. The state goes back to `"idle"` and the app forgets
+the file; MuseScore is not touched (closing it is the player's business). Harmless when
+idle. Opening another piece and closing the app end the hand-off too.
+
+```
+POST /api/external/end
+200 <view>        (external.state == "idle")
+```
+
 ### GET /api/export
 
 Downloads the open piece. `format` is one of `EXPORT_FORMATS` in `src/tabapp/session.py`:
@@ -320,9 +380,10 @@ GET /api/original?token=$T
 404 {"error": "Not found."}
 ```
 
-There is deliberately **no** route to set the scanner location: a route that stores the
-path of a program the app later runs would be the riskiest thing the server could expose.
-See `Bridge.choose_scanner` below and [DECISIONS.md](DECISIONS.md).
+There is deliberately **no** route to set the scanner or MuseScore location: a route that
+stores the path of a program the app later runs would be the riskiest thing the server could
+expose. See `Bridge.choose_scanner` and `Bridge.choose_musescore` below and
+[DECISIONS.md](DECISIONS.md).
 
 ---
 
@@ -644,11 +705,13 @@ traceback); anything else is logged and becomes
 | `open_dialog()` | Native Open dialog (music, scans, projects, or all files), then `Session.open_path` | the view; `null` when cancelled; `{"error"}` |
 | `save_dialog(fmt)` | Asks `Session.export(fmt)` for the suggested name first (so "Open a piece first." comes before any dialog), shows a Save dialog, then `Session.export_to(fmt, path)` | `{"saved": "<full path>"}`, `{"cancelled": true}`, or `{"error"}` |
 | `choose_scanner()` | Native Open dialog for `*.exe`, then `Session.set_audiveris_path` (saved in settings) | the view; `null` when cancelled; `{"error"}` |
-| `open_external(url)` | Opens `url` in the web browser, but only if it equals `AUDIVERIS_URL` | `true`/`false` |
+| `choose_musescore()` | Native Open dialog for `*.exe`, then `Session.set_musescore_path` (saved in settings) | the view; `null` when cancelled; `{"error"}` |
+| `open_external(url)` | Opens `url` in the web browser, but only if it equals `AUDIVERIS_URL` or `MUSESCORE_URL` | `true`/`false` |
 
 In browser mode there is no bridge: Open uses a file input and `POST /api/open`, Export
-uses a download link to `GET /api/export`, and the scanner dialog says to use the desktop
-app (or the `AUDIVERIS_EXE` environment variable) to change the scanner location.
+uses a download link to `GET /api/export`, and the scanner and MuseScore dialogs say to use
+the desktop app (or the `AUDIVERIS_EXE` / `MUSESCORE_EXE` environment variable) to change a
+program's location.
 
 ---
 

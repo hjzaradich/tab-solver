@@ -1,8 +1,9 @@
 """Native window: the pywebview window and the bridge that gives the page file dialogs.
 
-Responsibilities: create the "Tab Solver" window on the local server's URL, expose four
-native actions to the page (open, save, choose scanner, open the Audiveris download
-page) through ``Bridge``, and check the real window works (``window_selftest``).
+Responsibilities: create the "Tab Solver" window on the local server's URL, expose five
+native actions to the page (open, save, choose the scanner, choose MuseScore, open the
+Audiveris or MuseScore download page) through ``Bridge``, and check the real window works
+(``window_selftest``).
 
 ``webview`` is imported only inside ``webview_available``, ``run_desktop`` and
 ``window_selftest`` so the rest of the app, and every test, runs without it.
@@ -21,6 +22,7 @@ import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 
+from tabapp.musescore import MUSESCORE_URL
 from tabapp.project import PROJECT_SUFFIX
 from tabapp.scan import AUDIVERIS_URL, SCAN_SUFFIXES
 from tabapp.server import AppServer
@@ -39,9 +41,11 @@ _OPEN_TYPES = (
     "All files (*.*)",
 )
 # pywebview accepts only "Description (*.ext;*.ext)" filters: a file name inside is rejected.
-_SCANNER_TYPES = ("Programs (*.exe)", "All files (*.*)")
+_PROGRAM_TYPES = ("Programs (*.exe)", "All files (*.*)")
 _SAVE_LABELS = {".txt": "Text", ".musicxml": "MusicXML", ".tabproj": "Tab Solver project"}
-_BRIDGE_METHODS = ("choose_scanner", "open_dialog", "open_external", "save_dialog")
+_BRIDGE_METHODS = ("choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog")
+# The only pages open_external may open: the two programs' download pages.
+_EXTERNAL_URLS = frozenset({AUDIVERIS_URL, MUSESCORE_URL})
 
 
 def webview_available() -> bool:
@@ -85,7 +89,7 @@ def _contained(method: Callable) -> Callable:
 
 
 class Bridge:
-    """What the page may ask of the desktop: native dialogs and one external link.
+    """What the page may ask of the desktop: native dialogs and two external links.
 
     pywebview calls these on worker threads (``Session`` is thread-safe) and exposes every
     public attribute to JavaScript, so state lives in ``_``-prefixed attributes.
@@ -126,13 +130,19 @@ class Bridge:
     @_contained
     def choose_scanner(self) -> dict | None:
         """Choose the Audiveris program: the new view, None when cancelled, or ``{"error"}``."""
-        path = self._dialog("OPEN", allow_multiple=False, file_types=_SCANNER_TYPES)
+        path = self._dialog("OPEN", allow_multiple=False, file_types=_PROGRAM_TYPES)
         return None if path is None else self._session.set_audiveris_path(str(path))
 
     @_contained
+    def choose_musescore(self) -> dict | None:
+        """Choose the MuseScore program: the new view, None when cancelled, or ``{"error"}``."""
+        path = self._dialog("OPEN", allow_multiple=False, file_types=_PROGRAM_TYPES)
+        return None if path is None else self._session.set_musescore_path(str(path))
+
+    @_contained
     def open_external(self, url: str) -> bool:
-        """Open ``url`` in the web browser; only the Audiveris download page is allowed."""
-        if url != AUDIVERIS_URL:
+        """Open ``url`` in the web browser; only the Audiveris and MuseScore download pages are allowed."""
+        if url not in _EXTERNAL_URLS:
             log.warning("refused to open external URL %r", url)
             return False
         return bool(webbrowser.open(url))

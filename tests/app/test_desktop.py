@@ -12,6 +12,7 @@ import pytest
 from tabapp import __main__ as app_main
 from tabapp import desktop
 from tabapp.desktop import Bridge, _first_path, run_desktop, window_selftest
+from tabapp.musescore import MUSESCORE_URL
 from tabapp.scan import AUDIVERIS_URL
 from tabapp.server import make_server
 from tabapp.session import Session
@@ -172,6 +173,24 @@ def test_choose_scanner(session, window, tmp_path):
     assert window.calls[0][1]["file_types"] == ("Programs (*.exe)", "All files (*.*)")
 
 
+def test_choose_musescore(session, window, tmp_path):
+    exe = tmp_path / "MuseScore4.exe"
+    exe.write_bytes(b"")
+    window.result = (str(exe),)
+    v = bridge_for(session, window).choose_musescore()
+    assert v["external"]["path"] == str(exe) and v["external"]["found"] is True
+    kind, kw = window.calls[0]
+    assert kind == "FD_OPEN" and kw["allow_multiple"] is False
+    assert kw["file_types"] == ("Programs (*.exe)", "All files (*.*)")
+
+
+def test_choose_musescore_cancelled_and_bad_path(session, window, tmp_path):
+    window.result = None
+    assert bridge_for(session, window).choose_musescore() is None
+    window.result = (str(tmp_path / "nope.exe"),)
+    assert bridge_for(session, window).choose_musescore() == {"error": "That file does not exist."}
+
+
 def test_choose_scanner_cancelled_and_bad_path(session, window, tmp_path):
     window.result = ()
     assert bridge_for(session, window).choose_scanner() is None
@@ -200,18 +219,19 @@ def test_window_is_looked_up_lazily(session, window):
 
 # --- external links and containment ------------------------------------------
 
-def test_open_external_only_allows_audiveris(session, window, monkeypatch):
+def test_open_external_only_allows_the_two_download_pages(session, window, monkeypatch):
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
     b = bridge_for(session, window)
     assert b.open_external(AUDIVERIS_URL) is True
-    assert opened == [AUDIVERIS_URL]
+    assert b.open_external(MUSESCORE_URL) is True
+    assert opened == [AUDIVERIS_URL, MUSESCORE_URL]
     monkeypatch.setattr(webbrowser, "open", lambda url: False)  # no browser could be started
     assert b.open_external(AUDIVERIS_URL) is False
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
-    assert b.open_external("https://example.com") is False
-    assert b.open_external("not-allowed") is False
-    assert opened == [AUDIVERIS_URL]
+    for url in ("https://example.com", "not-allowed", MUSESCORE_URL + "/", "http://musescore.org/download"):
+        assert b.open_external(url) is False, url
+    assert opened == [AUDIVERIS_URL, MUSESCORE_URL]
 
 
 def test_unexpected_error_is_contained(session, window, monkeypatch, caplog):
@@ -231,14 +251,15 @@ def test_dialog_failure_is_contained(session, window):
         raise OSError("dialog died")
     window.create_file_dialog = broken
     b = bridge_for(session, window)
-    for call in (b.open_dialog, b.choose_scanner, lambda: b.save_dialog("text")):
+    for call in (b.open_dialog, b.choose_scanner, b.choose_musescore, lambda: b.save_dialog("text")):
         assert "error" in call()
 
 
-def test_bridge_exposes_only_its_four_methods(session, window):
+def test_bridge_exposes_only_its_five_methods(session, window):
     b = bridge_for(session, window)
     public = {n for n in dir(b) if not n.startswith("_")}
-    assert public == {"open_dialog", "save_dialog", "choose_scanner", "open_external"}
+    assert public == {"open_dialog", "save_dialog", "choose_scanner", "choose_musescore", "open_external"}
+    assert sorted(public) == sorted(desktop._BRIDGE_METHODS)
     assert not [n for n in vars(b) if not n.startswith("_")]
 
 
@@ -258,6 +279,7 @@ def test_every_file_filter_is_valid_for_pywebview(session):
     b = bridge_for(session, window)
     b.open_dialog()
     b.choose_scanner()
+    b.choose_musescore()
     saves = {}
     for fmt in desktop_formats():
         b.save_dialog(fmt)
@@ -268,7 +290,7 @@ def test_every_file_filter_is_valid_for_pywebview(session):
         "project": ("Tab Solver project (*.tabproj)", "All files (*.*)"),
     }
     types = [t for _, kw in window.calls for t in kw["file_types"]]
-    assert len(types) == 2 + 2 + 3 * 2
+    assert len(types) == 2 + 2 + 2 + 3 * 2
     for t in types:
         parse(t)  # raises ValueError when invalid
 
@@ -310,7 +332,7 @@ class SelftestWindow(FakeWindow):
         super().__init__()
         self.answers = {
             "readyState": "complete", "title": "Tab Solver", "has_tab": True,
-            "methods": ["choose_scanner", "open_dialog", "open_external", "save_dialog"],
+            "methods": ["choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog"],
             "roundtrip": {"v": False}, "counts": {"notes": 12, "frets": 12},
         }
         self.answers.update(overrides)
@@ -349,7 +371,7 @@ def test_window_selftest_ok(session, monkeypatch):
     result, mod = run_selftest(session, monkeypatch, w)
     assert result == {
         "title": "Tab Solver", "has_tab": True,
-        "bridge_methods": ["choose_scanner", "open_dialog", "open_external", "save_dialog"],
+        "bridge_methods": ["choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog"],
         "bridge_roundtrip": False, "sample_opened": True, "notes_drawn": 12, "ok": True}
     assert w.destroyed
     assert mod.created[0][0] == "Tab Solver"
@@ -359,8 +381,8 @@ def test_window_selftest_ok(session, monkeypatch):
     ({"title": "Wrong"}, "title", "Wrong"),
     ({"has_tab": False}, "has_tab", False),
     ({"methods": ["open_dialog"]}, "bridge_methods", ["open_dialog"]),
-    ({"methods": ["choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]},
-     "bridge_methods", ["choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]),
+    ({"methods": ["choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]},
+     "bridge_methods", ["choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog", "extra"]),
     ({"roundtrip": {"v": True}}, "bridge_roundtrip", True),
     ({"counts": {"notes": 0, "frets": 0}}, "sample_opened", False),
 ])
@@ -377,7 +399,7 @@ def test_window_selftest_keeps_facts_gathered_before_a_timeout(session, monkeypa
     result, _ = run_selftest(session, monkeypatch, w, timeout=0.3)
     assert result["ok"] is False and "bridge call to answer" in result["error"]
     assert result["title"] == "Tab Solver" and result["has_tab"] is True
-    assert len(result["bridge_methods"]) == 4
+    assert len(result["bridge_methods"]) == 5
 
 
 def test_window_selftest_uses_one_overall_deadline(session, monkeypatch):

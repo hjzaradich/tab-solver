@@ -2,6 +2,7 @@ import http.client
 import json
 import logging
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -319,7 +320,8 @@ def test_no_route_handler_takes_a_path_from_the_body():
     import inspect
     for name in set(ROUTES.values()):
         src = inspect.getsource(getattr(server_mod._Handler, name))
-        assert "set_audiveris_path" not in src and '"path"' not in src, name
+        assert "set_audiveris_path" not in src and "set_musescore_path" not in src, name
+        assert '"path"' not in src, name
 
 
 def test_export_download(srv):
@@ -457,7 +459,7 @@ def test_busy_port_raises(sess, srv):
 
 
 def test_routes_table_points_at_handler_methods():
-    assert len(ROUTES) == 14
+    assert len(ROUTES) == 18
     for (method, path), name in ROUTES.items():
         assert method in ("GET", "POST") and path.startswith("/api/")
         assert callable(getattr(server_mod._Handler, name)), name
@@ -571,3 +573,72 @@ def test_html_host_check_uses_the_decoded_name(srv, path):
         assert srv.token in r.body.decode("utf-8")
     else:
         assert r.status == 404
+
+
+# --- Edit in MuseScore (a fake MuseScore; see fake_musescore.py) ---
+
+FAKE_MUSESCORE = [sys.executable, str(Path(__file__).with_name("fake_musescore.py"))]
+
+
+@pytest.fixture
+def musescore_srv(monkeypatch):
+    """A server whose session runs the fake MuseScore; every fake window is killed afterwards."""
+    from tabapp import musescore
+    from tabapp.settings import Settings
+
+    windows = []
+    real = musescore.launch
+
+    def recording(command):
+        windows.append(real(command))
+        return windows[-1]
+
+    monkeypatch.setattr(musescore, "launch", recording)
+    s = Session(settings=Settings(musescore_path=sys.executable),
+                musescore_convert_command=lambda exe, src, dst: [*FAKE_MUSESCORE, "-o", str(dst), str(src)],
+                musescore_open_command=lambda exe, f: [*FAKE_MUSESCORE, str(f)])
+    server = make_server(s)
+    server.start()
+    yield server, s
+    server.stop()
+    s.close()
+    for proc in windows:
+        proc.kill()
+        proc.wait()
+
+
+def test_external_routes(musescore_srv, tmp_path):
+    import os
+    import zipfile
+
+    from tabsolver.musicxml_edit import delete_note
+
+    srv, s = musescore_srv
+    idle = {"state": "idle", "changed": False, "message": ""}
+    assert call(srv, "GET", "/api/external") == idle
+    assert raw(srv, "POST", "/api/external/start").json == {"error": "Open a piece first."}
+    open_sample(srv)
+    v = call(srv, "POST", "/api/external/start")
+    assert v["external"]["state"] == "open" and v["external"]["program"] == "MuseScore"
+    assert call(srv, "GET", "/api/external")["changed"] is False
+    r = raw(srv, "POST", "/api/external/load")
+    assert r.status == 400 and r.json["error"].startswith("No saved changes were found.")
+
+    edited = tmp_path / "edited.musicxml"
+    delete_note(STUDY, edited, note_id=2)
+    mscz = s._external.mscz
+    t = mscz.stat().st_mtime_ns + 2_000_000_000
+    with zipfile.ZipFile(mscz, "w") as z:
+        z.writestr("score.musicxml", edited.read_bytes())
+    os.utime(mscz, ns=(t, t))
+    assert call(srv, "GET", "/api/external")["changed"] is True
+
+    v = call(srv, "POST", "/api/external/load")
+    assert v["score"]["stats"]["notes"] == 14 and v["notices"] == ["Loaded your changes from MuseScore."]
+    assert v["edits"]["can_undo"] is True
+    v = call(srv, "POST", "/api/external/end")
+    assert v["external"]["state"] == "idle"
+    assert call(srv, "GET", "/api/external") == idle
+    assert raw(srv, "POST", "/api/external/load").json == {"error": "Nothing is being edited in MuseScore."}
+    assert raw(srv, "GET", "/api/external/start").status == 405
+    assert raw(srv, "GET", "/api/external", token=None).status == 403
