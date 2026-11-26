@@ -191,6 +191,35 @@ def test_display_route(srv):
     assert call(srv, "GET", "/api/state")["display"] == {"show_notation": True}
 
 
+def test_edit_undo_redo_routes(srv):
+    r = raw(srv, "POST", "/api/edit", {"op": "key", "fifths": 1})
+    assert (r.status, r.json) == (400, {"error": "Open a piece first."})
+    open_sample(srv)
+    v = call(srv, "POST", "/api/edit", {"op": "move", "note_id": 0, "steps": 1})
+    assert v["edits"] == {"count": 1, "can_undo": True, "can_redo": False} and v["focus_note"] == 0
+    v = call(srv, "POST", "/api/undo")
+    assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": True}
+    v = call(srv, "POST", "/api/redo", {})
+    assert v["edits"]["count"] == 1
+    assert call(srv, "POST", "/api/undo", b"")["edits"]["count"] == 0
+    for path in ("/api/edit", "/api/undo", "/api/redo"):
+        assert raw(srv, "GET", path).status == 405
+        assert raw(srv, "POST", path, token=None).status == 403
+
+
+@pytest.mark.parametrize("body, error", [
+    (b"{", "Bad request."), (b"[1]", "Bad request."), (b"", "Bad request."), (b'"key"', "Bad request."),
+    ({}, "That correction is not valid."), ({"op": "key", "fifths": 9}, "That correction is not valid."),
+    ({"op": "delete", "note_id": 99}, "That note is not in this piece."),
+    ({"op": "add", "note_id": 12, "direction": "above"}, "A note cannot be added to a grace note."),
+])
+def test_bad_edit_bodies_are_400(srv, body, error):
+    open_sample(srv)
+    r = raw(srv, "POST", "/api/edit", body)
+    assert (r.status, r.json) == (400, {"error": error})
+    assert call(srv, "GET", "/api/state")["edits"]["count"] == 0
+
+
 def test_scan_route(srv):
     assert call(srv, "GET", "/api/scan") == {"state": "idle", "message": "", "file": ""}
 
@@ -428,7 +457,7 @@ def test_busy_port_raises(sess, srv):
 
 
 def test_routes_table_points_at_handler_methods():
-    assert len(ROUTES) == 11
+    assert len(ROUTES) == 14
     for (method, path), name in ROUTES.items():
         assert method in ("GET", "POST") and path.startswith("/api/")
         assert callable(getattr(server_mod._Handler, name)), name

@@ -216,6 +216,73 @@ POST /api/display
 400 {"error": "That display setting is not valid."}
 ```
 
+### POST /api/edit
+
+Makes one correction to the open piece's music (fixing scanner mistakes): `Session.edit`,
+checked by `parse_correction` in `src/tabapp/corrections.py`, carried out on the session's
+copy of the file by `src/tabsolver/musicxml_edit.py`. The body is one JSON object with
+exactly the keys of its `op`:
+
+| `op` | Other keys | Does |
+| --- | --- | --- |
+| `"key"` | `fifths`: int, -7 … 7 | One key signature for the whole part. Accidentals are read as printed under the old key first, so a note read as a plain F becomes F♯ in one sharp, and a printed natural stays natural |
+| `"clef"` | `clef`: `"treble"`, `"treble8"` or `"bass"` | One clef for staff 1 of the whole part; every note keeps its place on the staff (so its written pitch changes) |
+| `"move"` | `note_id`, `steps`: -7, -1, 1 or 7 | Moves the note (its whole tie chain) a line/space or an octave; its printed accidental goes |
+| `"accidental"` | `note_id`, `accidental`: `null`, `"sharp"`, `"flat"` or `"natural"` | Sets or removes the note's printed accidental; later notes on that line in the bar follow, as in print |
+| `"delete"` | `note_id` | Removes the note; a lone note becomes a rest of the same length, so nothing else moves |
+| `"add"` | `note_id`, `direction`: `"above"` or `"below"` | Adds a chord note a third above or below, with the note's length, voice and stem |
+
+After every correction each note's pitch is worked out again from the clef, key signature
+and printed accidentals. All-or-nothing like every command: the edited file is read and
+solved before anything changes. Pins follow their notes through the edit (a deleted note's
+pin goes; a pin that no longer fits is dropped with the usual notice). The state before it
+goes on the undo history (`edits`; at most 50), the redo history is cleared,
+`document.revision` rises by one and `focus_note` says which note to keep selected. When
+`display.show_notation` is off, the first correction of a document adds the notice
+`Turn on "Show sheet music" to see what you are correcting.`
+
+| Problem | Message |
+| --- | --- |
+| No document | `Open a piece first.` |
+| Unknown `op`, missing or extra keys, wrong types or values | `That correction is not valid.` |
+| `note_id` is not a note of the part (a tie continuation has no id of its own) | `That note is not in this piece.` |
+| The sheet music of the piece could not be read (`score.notation` is null) | `This piece cannot be corrected here.` |
+| Adding to a grace note | `A note cannot be added to a grace note.` |
+| Adding a note the chord already has (same line and octave) | `That chord already has this note.` |
+| Moving outside octaves 0 to 9 | `That note cannot go any lower.` / `That note cannot go any higher.` |
+| A body that is not a JSON object | `Bad request.` |
+
+```
+POST /api/edit
+{"op": "move", "note_id": 12, "steps": 1}
+200 <view>        (edits == {"count": 1, "can_undo": true, "can_redo": false}, focus_note == 12)
+
+POST /api/edit
+{"op": "key", "fifths": 9}
+400 {"error": "That correction is not valid."}
+```
+
+### POST /api/undo
+
+Goes back to the piece (file and pins) as it was before the last correction, re-reads and
+re-solves it; the current state goes on the redo history. With nothing to undo it returns
+the view unchanged. Body: `{}` or empty.
+
+```
+POST /api/undo
+200 <view>        (edits.can_redo == true)
+```
+
+### POST /api/redo
+
+Makes the last undone correction again (restores the file and pins it left). With nothing
+to redo it returns the view unchanged. Body: `{}` or empty.
+
+```
+POST /api/redo
+200 <view>
+```
+
 ### GET /api/export
 
 Downloads the open piece. `format` is one of `EXPORT_FORMATS` in `src/tabapp/session.py`:

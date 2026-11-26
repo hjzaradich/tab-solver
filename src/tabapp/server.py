@@ -39,6 +39,9 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/api/unpin"): "_cmd_unpin",
     ("POST", "/api/clear-pins"): "_cmd_clear_pins",
     ("POST", "/api/display"): "_cmd_display",
+    ("POST", "/api/edit"): "_cmd_edit",
+    ("POST", "/api/undo"): "_cmd_undo",
+    ("POST", "/api/redo"): "_cmd_redo",
     ("GET", "/api/export"): "_cmd_export",
     ("GET", "/api/original"): "_cmd_original",
 }
@@ -318,6 +321,16 @@ class _Handler(BaseHTTPRequestHandler):
     def _cmd_display(self) -> dict:
         # The session checks the values (a 400 with a sentence); only "is it an object" is ours.
         return self.server.session.set_display(self._json_body())
+
+    def _cmd_edit(self) -> dict:
+        # The session checks every field of the correction (a 400 with a sentence).
+        return self.server.session.edit(self._json_body())
+
+    def _cmd_undo(self) -> dict:
+        return self.server.session.undo()
+
+    def _cmd_redo(self) -> dict:
+        return self.server.session.redo()
 
     def _cmd_export(self) -> None:
         fmt = (self._query.get("format") or [""])[0]
