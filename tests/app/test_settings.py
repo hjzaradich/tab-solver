@@ -50,3 +50,12 @@ def test_show_notation_defaults_off_and_needs_a_bool():
     assert Settings.load().show_notation is False
     (data_dir() / "settings.json").write_text('{"show_notation": true}', encoding="utf-8")
     assert Settings.load().show_notation is True
+
+
+def test_musescore_path_round_trips_and_needs_a_string():
+    assert Settings().musescore_path == ""
+    s = Settings(musescore_path="C:/x/MuseScore4.exe")
+    s.save()
+    assert Settings.load().musescore_path == "C:/x/MuseScore4.exe"
+    (data_dir() / "settings.json").write_text('{"musescore_path": 5}', encoding="utf-8")
+    assert Settings.load().musescore_path == ""

@@ -355,6 +355,7 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `edits.count` | int | Corrections that can be undone (the undo history holds at most 50) |
 | `edits.can_undo` | bool | **Undo** is possible |
 | `edits.can_redo` | bool | **Redo** is possible (an undone correction, until a new correction is made) |
+| `external` | object | The "Edit in MuseScore" hand-off (see [below](#external)) |
 | `focus_note` | int or null | One-shot, like `notices`: after a correction, the note the page keeps selected (its popover re-anchors to it): the same note after a move or an accidental change (its new id), the new note after an add; `null` after a delete, a key or clef change, undo and redo, and in every other view |
 
 ### document
@@ -570,6 +571,22 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 | `scanner.path` | The location the player chose, or `""` for automatic |
 | `scanner.found` | True when `find_audiveris` finds the program now |
 | `scanner.download_url` | `AUDIVERIS_URL`, the Audiveris releases page |
+
+### external
+
+The hand-off to MuseScore Studio (`Session.start_external_edit` and friends; see
+[ARCHITECTURE.md](ARCHITECTURE.md#editing-in-musescore)). The first three keys are also
+what `GET /api/external` returns.
+
+| Key | Meaning |
+| --- | --- |
+| `external.state` | `"idle"`, `"starting"` (converting the piece for MuseScore, 5–7 s) or `"open"` (MuseScore's window was opened on it) |
+| `external.changed` | True while `open` when the hand-off file was saved since the app wrote it or last loaded it (its modification time changed) |
+| `external.message` | The banner sentence for the state: `""`, `Opening the piece in MuseScore…`, or `Editing in MuseScore. Save there with Ctrl+S, then load your changes here.` |
+| `external.program` | `"MuseScore"` |
+| `external.found` | True when `find_musescore` finds the program now |
+| `external.path` | The location the player chose, or `""` for automatic |
+| `external.download_url` | `MUSESCORE_URL`, the MuseScore download page |
 
 ### Example: the sample piece, one moment
 

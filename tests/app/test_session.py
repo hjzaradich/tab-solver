@@ -14,7 +14,7 @@ from tabapp.settings import Settings, data_dir
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 VIEW_KEYS = {"app", "document", "instrument", "presets", "score", "pins", "notices", "scan", "scanner",
-             "display", "edits", "focus_note"}
+             "display", "edits", "focus_note", "external"}
 
 @pytest.fixture
 def session():

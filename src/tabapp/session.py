@@ -8,7 +8,9 @@ command that fails leaves everything as it was. What the page shows is built by
 ``view()``; the score part of it comes from ``viewmodel``. Scanned pages are read
 by Audiveris in a background thread (see "Scanning" below). Corrections to the
 music (see "Corrections") edit the session's copy of the file with
-``tabsolver.musicxml_edit``.
+``tabsolver.musicxml_edit``. Changes the corrector cannot make are handed to MuseScore
+Studio and brought back (see "Editing in MuseScore"; the program itself is run by
+``tabapp.musescore``).
 """
 
 from __future__ import annotations
@@ -31,9 +33,10 @@ from tabsolver.render import ascii_tab, format_flags
 from tabsolver.score import Score
 from tabsolver.solver import Solution, solve
 
-from tabapp import __version__
+from tabapp import __version__, musescore
 from tabapp.corrections import INVALID, parse_correction
 from tabapp.instrument_config import InstrumentConfig, preset_list
+from tabapp.musescore import MUSESCORE_URL, MuseScoreError, convert_command, find_musescore, open_command
 from tabapp.notation import NotationLayout, build_notation, notation_layout
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
@@ -62,6 +65,21 @@ _SMALL_INTERLINE = 16
 
 _MAX_UNDO = 50  # corrections kept for undo
 _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
+_CORRECTION_FAILED = "That correction could not be made: "
+
+_NO_MUSESCORE = ("Editing in MuseScore needs the free program MuseScore Studio, which was not found on this "
+                 "computer. Install it, then try again.")
+_NOT_EDITING = "Nothing is being edited in MuseScore."
+_NO_CHANGES = "No saved changes were found. In MuseScore press Ctrl+S, then try again."
+_FROM_MUSESCORE = "MuseScore's result could not be read: "
+_LOADED = "Loaded your changes from MuseScore."
+_PINS_CLEARED = " Pins were cleared because the notes may have changed."
+_EXTERNAL_MESSAGES = {
+    "idle": "",
+    "starting": "Opening the piece in MuseScore…",
+    "open": "Editing in MuseScore. Save there with Ctrl+S, then load your changes here.",
+}
+_EDIT_FILE = "Tab Solver edit.mscz"  # the name MuseScore shows in its window title
 
 
 class SessionError(Exception):
@@ -103,19 +121,34 @@ class _Snapshot:
     pins: Pins
 
 
+@dataclass
+class _External:
+    """One hand-off to MuseScore. Mutable, but only ever changed under the session lock."""
+
+    mscz: Path                            # the file MuseScore edits, inside the work dir
+    seen: int | None = None               # its modification time when written, then at each load (ns)
+    proc: subprocess.Popen | None = None  # MuseScore's window; never stopped by the app
+    loads: int = 0                        # numbers the back-<k>.musicxml files
+    loading: bool = False                 # a load is converting; a second one is refused
+
+
 class Session:
     """The whole app state behind one lock. Every command returns the new ``view()``."""
 
     def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None,
                  scan_command: Callable[[Path, Path, Path], list[str]] = audiveris_command,
                  scan_export_command: Callable[[Path, Path, Path, Sequence[int]], list[str]]
-                 = audiveris_export_command) -> None:
+                 = audiveris_export_command,
+                 musescore_convert_command: Callable[[Path, Path, Path], list[str]] = convert_command,
+                 musescore_open_command: Callable[[Path, Path], list[str]] = open_command) -> None:
         """Start from ``settings`` (default: ``Settings.load()``) with an empty document.
 
         ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
         opened files; ``close()`` removes it. ``scan_command(exe, src, out_dir)`` builds
         the scanner's command line and ``scan_export_command(exe, book, out_dir, sheets)``
         the salvage run's (tests swap in a fake engine for both).
+        ``musescore_convert_command(exe, src, dst)`` and ``musescore_open_command(exe, file)``
+        build MuseScore's conversion and window command lines (tests use a fake program).
         """
         self._lock = threading.RLock()
         self._settings = settings if settings is not None else Settings.load()
@@ -143,6 +176,13 @@ class Session:
         self._scan_thread: threading.Thread | None = None
         self._scan_proc: subprocess.Popen | None = None
         self._scan_count = 0
+        # MuseScore hand-off: see the comment at the top of "Editing in MuseScore".
+        self._musescore_convert_command = musescore_convert_command
+        self._musescore_open_command = musescore_open_command
+        self._ext_state = "idle"
+        self._external: _External | None = None
+        self._ext_count = 0
+        self._ext_converters: set[subprocess.Popen] = set()
         self._closed = False
 
     # --- Reading ---
@@ -174,6 +214,13 @@ class Session:
                 "display": {"show_notation": self._settings.show_notation},
                 "edits": {"count": len(self._undo), "can_undo": bool(self._undo),
                           "can_redo": bool(self._redo)},
+                "external": {
+                    **self._external_status(),
+                    "program": "MuseScore",
+                    "found": find_musescore(self._settings.musescore_path) is not None,
+                    "path": self._settings.musescore_path,
+                    "download_url": MUSESCORE_URL,
+                },
                 "focus_note": focus,
             }
 
@@ -317,6 +364,7 @@ class Session:
         self._pins = pins
         self._clear_history()
         self._edit_hinted = False
+        self._end_external("another piece was opened")
         if project:
             self._cfg, self._inst = cfg, inst
             self._note_dropped_pins(len(project.pins) - len(pins))
@@ -717,13 +765,20 @@ class Session:
         self._swap_in(incoming, take[-1].pins, give, clear_redo=False)
         take.pop()
 
-    def _swap_in(self, incoming: Path, pins: Pins, history: list[_Snapshot], *, clear_redo: bool) -> None:
+    def _swap_in(self, incoming: Path, pins: Pins, history: list[_Snapshot], *, clear_redo: bool,
+                 error: str = _CORRECTION_FAILED) -> None:
         """Make ``incoming`` the open piece with ``pins`` (through the stale-pin filter); the
-        state it replaces goes onto ``history``. All-or-nothing: on failure nothing changes."""
+        state it replaces goes onto ``history``. All-or-nothing: on failure nothing changes
+        and the SessionError's message is ``error`` followed by the reason."""
         loaded = self._loaded
         source = self._work_dir / _SOURCE
         try:
             before = _Snapshot(source.read_bytes(), dict(self._pins))
+            # Listed again because a piece from MuseScore (or an undo past one) may name its
+            # parts differently; a correction never changes them.
+            parts = tuple(list_parts(incoming))
+            if loaded.part >= len(parts):
+                raise ValueError(f"This file has no part {loaded.part + 1}.")
             reading, score = self._read(incoming, self._cfg, self._inst, loaded.part)
             kept = _fitting_pins(pins, score, self._inst)
             solution, ms = _timed_solve(score, self._inst, kept)
@@ -733,13 +788,13 @@ class Session:
             # Defensive: the edit wrote a file the reader should always accept.
             incoming.unlink(missing_ok=True)
             reason = _reason(e) if isinstance(e, (ValueError, OSError)) else "the file could not be read."
-            raise _wrapped(f"That correction could not be made: {reason}") from e
+            raise _wrapped(f"{error}{reason}") from e
         history.append(before)
         del history[:-_MAX_UNDO]
         if clear_redo:
             self._redo.clear()
-        self._loaded = dataclasses.replace(loaded, score=score, solution=solution, solve_ms=ms,
-                                           notation=notation)
+        self._loaded = dataclasses.replace(loaded, parts=parts, score=score, solution=solution,
+                                           solve_ms=ms, notation=notation)
         self._pins = kept
         self._revision += 1
         self._focus_note = None
@@ -748,6 +803,199 @@ class Session:
     def _clear_history(self) -> None:
         self._undo.clear()
         self._redo.clear()
+
+    # --- Editing in MuseScore ---
+    #
+    # The hand-off. start_external_edit converts the open piece (a snapshot of
+    # source.musicxml) to a native work_dir/musescore-<n>/"Tab Solver edit.mscz" and opens
+    # MuseScore's window on it, so the player only ever presses Ctrl+S there. A save is
+    # noticed by the file's modification time. load_external_edit converts the .mscz back
+    # (back-<k>.musicxml) and loads it exactly like a correction (_swap_in: one undo entry,
+    # redo cleared), without pins, since note ids cannot be matched across an outside edit.
+    # The hand-off stays open after a load; end_external_edit, opening another piece or
+    # close() end it. Fields:
+    #   _ext_state       "idle" -> "starting" -> "open" -> "idle"; written under the lock.
+    #   _external        the _External of the hand-off ("starting" or "open"), else None.
+    #   _ext_count       numbers the musescore-<n> folders.
+    #   _ext_converters  headless conversions running now, so close() can stop them.
+    # Threading. A conversion takes 5-7 s, so it runs in the CALLING thread (an HTTP or
+    # bridge worker) with the lock released: the state says "starting" meanwhile (the page
+    # polls external_status()), every other command keeps working, and the caller gets
+    # the result or the error directly. (Simpler than a background thread, whose error
+    # would have to be stored until the page fetched it.) When the conversion is done the
+    # lock is taken again and the result is used only if the same _External is still
+    # current (`is`): ending the hand-off, opening another piece or close() in between
+    # make it moot. A load in progress is marked on the _External (`loading`), so a second
+    # load is refused. close() kills running conversions (headless processes of ours) but
+    # never MuseScore's window: the player may have other scores open in it, and closing
+    # it is the player's business.
+
+    def start_external_edit(self) -> dict:
+        """Open the current music in MuseScore's window, as a ``.mscz`` it saves in place.
+
+        Returns the view with ``external.state`` "open", or the view unchanged when a
+        hand-off is already starting or open. Takes seconds (the conversion), without
+        holding the lock. SessionError without a document, without MuseScore, or when
+        converting or starting it fails; the state is then "idle" again.
+        """
+        with self._lock:
+            self._check_open()
+            if self._loaded is None:
+                raise SessionError("Open a piece first.")
+            if self._ext_state != "idle":
+                return self.view()
+            exe = find_musescore(self._settings.musescore_path)
+            if exe is None:
+                raise SessionError(_NO_MUSESCORE)
+            self._ext_count += 1
+            folder = self._work_dir / f"musescore-{self._ext_count}"
+            ext = _External(mscz=folder / _EDIT_FILE)
+            # A copy, because a correction made while MuseScore converts replaces source.musicxml.
+            snapshot = folder / "start.musicxml"
+            try:
+                shutil.rmtree(folder, ignore_errors=True)  # a leftover from a reused work_dir
+                folder.mkdir(parents=True)
+                shutil.copyfile(self._work_dir / _SOURCE, snapshot)
+                convert = list(self._musescore_convert_command(exe, snapshot, ext.mscz))
+                window = list(self._musescore_open_command(exe, ext.mscz))
+            except OSError as e:
+                raise _wrapped("The piece could not be prepared for MuseScore.") from e
+            self._ext_state, self._external = "starting", ext
+        try:
+            self._external_convert(convert, ext.mscz)
+        except MuseScoreError as e:
+            with self._lock:
+                if self._external is ext:
+                    self._ext_state, self._external = "idle", None
+            raise _wrapped(str(e)) from e
+        with self._lock:
+            self._check_open()
+            if self._external is not ext:  # ended while converting: nothing to open
+                return self.view()
+            try:
+                ext.seen = _mtime(ext.mscz)
+                ext.proc = musescore.launch(window)
+            except MuseScoreError as e:
+                self._ext_state, self._external = "idle", None
+                raise _wrapped(str(e)) from e
+            self._ext_state = "open"
+            # The process id is logged so a maintainer can tell which MuseScore the app started.
+            log.info("MuseScore opened on the piece (process %d)", ext.proc.pid)
+            return self.view()
+
+    def external_status(self) -> dict:
+        """The hand-off alone, ``{"state", "changed", "message"}``, for polling; never consumes notices."""
+        with self._lock:
+            return self._external_status()
+
+    def _external_status(self) -> dict:
+        state = self._ext_state
+        return {"state": state, "changed": state == "open" and self._external_changed(),
+                "message": _EXTERNAL_MESSAGES[state]}
+
+    def _external_changed(self) -> bool:
+        """True when the ``.mscz`` was saved since it was written or last loaded."""
+        # Any change of the time counts, not only a later one: a clock set back must not
+        # hide a save.
+        now = _mtime(self._external.mscz)
+        return now is not None and now != self._external.seen
+
+    def load_external_edit(self) -> dict:
+        """Load what was saved in MuseScore as the current music; one entry in the undo history.
+
+        Pins are cleared (with a notice). All-or-nothing; takes seconds (the conversion),
+        without holding the lock. SessionError when nothing is being edited, nothing was
+        saved since the last load, or the result cannot be converted or read.
+        """
+        with self._lock:
+            self._check_open()
+            ext = self._external
+            if self._ext_state != "open" or ext is None or self._loaded is None:
+                raise SessionError(_NOT_EDITING)
+            if ext.loading:
+                raise SessionError("Your changes are already being loaded.")
+            seen = _mtime(ext.mscz)
+            if seen is None or seen == ext.seen:
+                raise SessionError(_NO_CHANGES)
+            exe = find_musescore(self._settings.musescore_path)
+            if exe is None:
+                raise SessionError(_NO_MUSESCORE)
+            ext.loads += 1
+            back = ext.mscz.with_name(f"back-{ext.loads}.musicxml")
+            command = list(self._musescore_convert_command(exe, ext.mscz, back))
+            ext.loading = True
+        try:
+            try:
+                self._external_convert(command, back)
+            except MuseScoreError as e:
+                raise _wrapped(str(e)) from e
+            with self._lock:
+                self._check_open()
+                if self._external is not ext:
+                    raise SessionError(_NOT_EDITING)
+                self._load_external_result(back)
+                # The time read before converting: a save made meanwhile is noticed next.
+                ext.seen = seen
+                log.info("loaded changes from MuseScore (load %d)", ext.loads)
+                return self.view()
+        finally:
+            with self._lock:
+                ext.loading = False
+
+    def _load_external_result(self, back: Path) -> None:
+        """Make MuseScore's converted file the open piece, like a correction; under the lock."""
+        incoming = self._work_dir / _INCOMING
+        try:
+            to_plain_xml(back, incoming)  # the reader's own normal form, as when opening
+        except Exception as e:
+            incoming.unlink(missing_ok=True)
+            reason = _reason(e) if isinstance(e, (ValueError, OSError)) else "the file could not be read."
+            raise _wrapped(f"{_FROM_MUSESCORE}{reason}") from e
+        had_pins = bool(self._pins)
+        self._swap_in(incoming, {}, self._undo, clear_redo=True, error=_FROM_MUSESCORE)
+        self._notices.append(_LOADED + (_PINS_CLEARED if had_pins else ""))
+
+    def end_external_edit(self) -> dict:
+        """End the hand-off: the app forgets the file. MuseScore itself is left alone."""
+        with self._lock:
+            self._end_external("done")
+            return self.view()
+
+    def _end_external(self, why: str) -> None:
+        if self._ext_state == "idle":
+            return
+        self._ext_state, self._external = "idle", None
+        log.info("MuseScore hand-off ended (%s)", why)
+
+    def _external_convert(self, command: list[str], dst: Path) -> None:
+        """Run one MuseScore conversion; call it WITHOUT the lock. close() can stop it meanwhile."""
+        def started(proc: subprocess.Popen) -> None:
+            with self._lock:
+                if not self._closed:
+                    self._ext_converters.add(proc)
+                    return
+            kill_tree(proc)
+
+        try:
+            musescore.convert(command, dst, on_start=started)
+        finally:
+            with self._lock:
+                self._ext_converters = {p for p in self._ext_converters if p.poll() is None}
+
+    def set_musescore_path(self, path: str) -> dict:
+        """Use the MuseScore program at ``path`` (``""`` = find it automatically); saved to settings."""
+        with self._lock:
+            if not isinstance(path, str) or (path and not Path(path).is_file()):
+                raise SessionError("That file does not exist.")
+            self._settings.musescore_path = path
+            self._save_settings()
+            log.info("MuseScore location %s", "set" if path else "cleared")
+            return self.view()
+
+    def _check_open(self) -> None:
+        """Refuse a command that starts something after close()."""
+        if self._closed:
+            raise SessionError("Tab Solver is closing.")
 
     # --- Exporting ---
 
@@ -828,11 +1076,18 @@ class Session:
             raise _wrapped(f"{message}: the file could not be read.") from e
 
     def close(self) -> None:
-        """Stop a running scan, then remove the work folder. Safe to call twice."""
+        """Stop a running scan and MuseScore conversions, then remove the work folder. Safe to call twice.
+
+        A MuseScore window the app opened is left running (see "Editing in MuseScore").
+        """
         with self._lock:
             self._closed = True
             thread, proc = self._scan_thread, self._scan_proc
+            converters = list(self._ext_converters)
+            self._end_external("Tab Solver is closing")
         # Outside the lock: the scan thread may be waiting for it and must be able to finish.
+        for converter in converters:
+            kill_tree(converter)
         if proc is not None:
             kill_tree(proc)
         if thread is not None:
@@ -923,6 +1178,14 @@ def _read_notation(reading: PartReading, part: int, score: Score) -> NotationLay
         return notation_layout(score, build_notation(reading.notation()))
     except Exception:
         log.exception("the sheet music of part %d could not be read; showing the tab only", part + 1)
+        return None
+
+
+def _mtime(path: Path) -> int | None:
+    """``path``'s modification time in nanoseconds, or None when it cannot be read."""
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
         return None
 
 
