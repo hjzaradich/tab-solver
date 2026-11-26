@@ -90,6 +90,8 @@ why it matters. Remove a line when it is done.
 - **Keys and accidentals per staff in the drawing** — the sheet music (`src/tabapp/notation.py`) takes the key per measure from staff 1, while the corrector reads keys per staff and from the attributes before each note; they agree for one key per piece, which is what corrections write.
 - **The sheet music can disagree with a file's stored pitch** — where a file's `<alter>` contradicts its signs (a tie's sharp not carried on, a scanner slip), the corrector leaves the stored pitch (C1) and the drawing shows the signs; flagging such notes would help the player find them.
 
+- **A stale reply from another window keeps the popover on its id** — after a stale reply caused by another window's correction (same document), an open popover keeps its note id; closing it on any stale reply would be safer.
+
 ## Window (`src/tabapp/desktop.py`)
 
 - **`save_dialog` builds the export twice** (once for the name, once to write); add a name-only helper in `Session`.

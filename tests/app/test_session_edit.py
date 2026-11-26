@@ -494,3 +494,62 @@ def test_project_keeps_the_corrections(session, tmp_path):
         assert names(v)[1] == "G#4" and v["edits"]["count"] == 0
     finally:
         other.close()
+
+
+# --- polish round ---
+
+def test_a_correction_that_changes_nothing_keeps_the_note_selected(session):
+    v = session.edit({"op": "accidental", "note_id": 1, "accidental": None})
+    assert v["focus_note"] == 1 and v["focus_only"] is False
+    assert v["edits"]["count"] == 0 and v["document"]["revision"] == 1
+    assert session.edit({"op": "key", "fifths": 0})["focus_note"] is None
+
+
+def test_a_part_change_invalidates_commands_for_the_old_part(tmp_path):
+    p = tmp_path / "duet.musicxml"
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("E", 5) + xml_note("G", 5), p2=xml_note("E", 3) + xml_note("A", 3)),
+                 encoding="utf-8")
+    s = Session()
+    try:
+        v = s.open_path(p)
+        old_revision, old_id = v["document"]["revision"], v["document"]["id"]
+        v = s.set_instrument({"part": 1})
+        assert v["document"]["revision"] > old_revision and v["document"]["id"] > old_id
+        before = state(s.view())
+        with pytest.raises(SessionError, match=CHANGED):
+            s.pin(0, 6, 0, revision=old_revision)  # the revision is checked before the spot
+        with pytest.raises(SessionError, match=CHANGED):
+            s.edit({"op": "move", "note_id": 0, "steps": 1}, revision=old_revision)
+        assert state(s.view()) == before
+        # Other instrument changes keep both.
+        v2 = s.set_instrument({"capo": 1})
+        assert (v2["document"]["revision"], v2["document"]["id"]) == (v["document"]["revision"], v["document"]["id"])
+    finally:
+        s.close()
+
+
+KEY_CHANGES = "This piece had key changes. It now has one key signature throughout; Undo brings them back."
+CLEF_CHANGES = "This piece had clef changes. It now has one clef throughout; Undo brings them back."
+
+
+def test_flattening_key_or_clef_changes_says_so(tmp_path):
+    change = ("<attributes><key><fifths>2</fifths></key>"
+              "<clef><sign>F</sign><line>4</line></clef></attributes>")
+    p = tmp_path / "changes.musicxml"
+    p.write_text(TWO_PART_SCORE.format(p1=xml_note("C", 5, 4) + "</measure><measure number=\"2\">" + change
+                                       + xml_note("F", 3, 4, alter=1), p2=""), encoding="utf-8")
+    s = Session()
+    try:
+        s.open_path(p)
+        notices = s.edit({"op": "key", "fifths": 1})["notices"]
+        assert KEY_CHANGES in notices and CLEF_CHANGES not in notices
+        notices = s.edit({"op": "clef", "clef": "treble8"})["notices"]
+        assert CLEF_CHANGES in notices and KEY_CHANGES not in notices
+    finally:
+        s.close()
+
+
+def test_an_ordinary_piece_gets_no_such_notice(session):
+    for data in ({"op": "key", "fifths": 2}, {"op": "clef", "clef": "bass"}):
+        notices = session.edit(data)["notices"]
+        assert KEY_CHANGES not in notices and CLEF_CHANGES not in notices

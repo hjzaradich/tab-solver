@@ -257,7 +257,11 @@ signature and printed accidentals (each staff has its own accidentals); a note t
 correction does not reach keeps its pitch exactly, even where the file's stored pitch
 disagrees with its signs. A correction that would change nothing (the key or clef the
 piece already has, the accidental the note already prints) returns the view unchanged and
-adds no history. All-or-nothing like every command: the edited file is read and solved
+adds no history (`focus_note` still names the note, so its popover stays open).
+Choosing one key or clef for a piece that had key (or clef) changes adds the notice
+`This piece had key changes. It now has one key signature throughout; Undo brings them
+back.` (or `This piece had clef changes. It now has one clef throughout; Undo brings them
+back.`). All-or-nothing like every command: the edited file is read and solved
 before anything changes; an unexpected failure is `That correction could not be made.`
 Pins follow their notes through the edit (a deleted note's pin goes; when two notes become
 one, because an edit joined two tie chains, the pin of the lower old id wins; a pin that no
@@ -471,7 +475,7 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `document.has_original` | bool | True when the piece came from a scan, so `GET /api/original` works |
 | `document.original_kind` | string or null | `"pdf"` (shown in a frame), `"image"` (shown as a picture), `"unsupported"` (a `.tif`/`.tiff` page, which the window cannot draw: the panel says `This image type cannot be previewed here.`), or `null` without a scan |
 | `document.revision` | int | Counts the versions of the music loaded in this run: rises by one with each document opened (any kind: file, project, sample or scan) and with each correction, undo and redo; never on other commands |
-| `document.id` | int | Which document is open: rises by one each time another document is loaded (a file, the sample, a project, a scan result), never on corrections, undo, redo or a MuseScore load. When it changes the page closes the note popover and drops keyboard corrections still waiting |
+| `document.id` | int | Which document is open: rises by one each time another document is loaded (a file, the sample, a project, a scan result) and when the part changes (every note id then means another note), never on corrections, undo, redo or a MuseScore load. When it changes the page closes the note popover and drops keyboard corrections still waiting |
 | `document.original_revision` | int or null | The `revision` at which the open document was opened, when it came from a scan (else `null`). The page keys its cached scan preview on it, so two scans with the same file name never share a picture, and a correction does not reload the picture |
 
 ### instrument

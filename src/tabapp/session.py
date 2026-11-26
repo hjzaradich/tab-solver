@@ -67,6 +67,8 @@ _MAX_UNDO = 50  # corrections kept for undo
 _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
 _CORRECTION_FAILED = "That correction could not be made: "
 _STALE = "The piece changed. Try again."
+_KEY_CHANGES_GONE = "This piece had key changes. It now has one key signature throughout; Undo brings them back."
+_CLEF_CHANGES_GONE = "This piece had clef changes. It now has one clef throughout; Undo brings them back."
 CLEF_HINT = ('With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; '
              "the choice only changes how the music is drawn.")
 
@@ -636,6 +638,12 @@ class Session:
                 self._clear_history()  # the pins kept for undo belong to the old part's notes
                 # A load would bring back the old part's view of the piece; end it instead.
                 self._end_external("the part changed")
+                # WHY: every note id now means a note of the other part, so a command made
+                # for the old part (another window, the bridge) must be refused as stale,
+                # and the page must close its popover, as for another document.
+                self._revision += 1
+                self._document_id += 1
+                loaded = dataclasses.replace(loaded, document_id=self._document_id)
             self._cfg, self._inst, self._loaded, self._pins = cfg, inst, loaded, pins
             self._note_dropped_pins(dropped)
             self._save_instrument()
@@ -786,6 +794,9 @@ class Session:
                 raise _wrapped("That correction could not be made.") from e
             if not result.changed:
                 incoming.unlink(missing_ok=True)
+                # Nothing to do (the accidental the note already prints, say): the page keeps
+                # the note selected, no history entry, the revision stays.
+                self._focus_note = correction.focus(result) if correction.focus_on == "same" else None
                 return self.view()
             # A deleted note's pin goes quietly. When two notes become one (two tie chains
             # joined), the pin of the lower old id wins.
@@ -801,6 +812,10 @@ class Session:
                 self._focus_only = self._focus_note is not None
             else:
                 self._focus_note = correction.focus(result)
+            if result.replaced_key_changes:
+                self._notices.append(_KEY_CHANGES_GONE)
+            if result.replaced_clef_changes:
+                self._notices.append(_CLEF_CHANGES_GONE)
             if not self._settings.show_notation and not self._edit_hinted:
                 self._edit_hinted = True
                 self._notices.append(_EDIT_HINT)

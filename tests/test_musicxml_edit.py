@@ -715,3 +715,42 @@ def test_joining_two_tie_chains_maps_both_ids_to_one(tmp_path):
     # Ids are element indexes: the D5's element is now a continuation, the E5 keeps 2.
     assert result.id_map == {0: 0, 1: 0, 2: 2}
     assert read_score(dst).by_id(0).duration == 4
+
+
+# --- reporting what a whole-part key or clef replaced ---
+
+def test_set_key_reports_replacing_key_changes(tmp_path):
+    change = "<attributes><key><fifths>2</fifths></key></attributes>"
+    text = xml_score([n("C", 5, 4), change + n("F", 4, 4, alter=1)], TREBLE + "<key><fifths>0</fifths></key>")
+    result, dst = run(tmp_path, text, set_key, fifths=-1, changed={1})
+    assert result.replaced_key_changes is True and result.replaced_clef_changes is False
+    # A key repeated with the same fifths is not a change.
+    same = "<attributes><key><fifths>0</fifths></key></attributes>"
+    text = xml_score([n("C", 5, 4), same + n("B", 4, 4)], TREBLE + "<key><fifths>0</fifths></key>")
+    result, dst = run(tmp_path, text, set_key, fifths=-1, changed={1})
+    assert result.replaced_key_changes is False
+
+
+def test_set_clef_reports_replacing_clef_changes(tmp_path):
+    later = "<attributes><clef><sign>F</sign><line>4</line></clef></attributes>"
+    text = xml_score([n("E", 4, 4), later + n("G", 2, 4)], TREBLE)
+    result, dst = run(tmp_path, text, set_clef, sign="G", line=2, octave_change=-1, changed={0, 1})
+    assert result.replaced_clef_changes is True and result.replaced_key_changes is False
+    result, dst = run(tmp_path, xml_score([n("E", 4, 4)], TREBLE), set_clef, sign="F", line=4, changed={0})
+    assert result.replaced_clef_changes is False
+
+
+def test_handing_over_does_not_double_an_end_the_chord_already_has(tmp_path):
+    tuplet = '<notations><tuplet type="start" number="1"/></notations>'
+    tm = "<time-modification><actual-notes>3</actual-notes><normal-notes>2</normal-notes></time-modification>"
+    def note(step, chord=False, extra=tuplet):
+        return n(step, 4, 2, chord=chord, type_="eighth").replace("</type>", "</type>" + tm).replace(
+            "</note>", extra + "</note>")
+    body = (note("C") + note("E", chord=True) + note("G", chord=True)
+            + note("D", extra="") + note("E", extra='<notations><tuplet type="stop" number="1"/></notations>'))
+    text = xml_score([body], "<divisions>6</divisions>" + TREBLE[24:])
+    result, dst = run(tmp_path, text, delete_note, note_id=1)
+    head = note_els(dst)[0]
+    assert [(t.get("type"), t.get("number")) for t in head.iter("tuplet")] == [("start", "1")]
+    result, dst = run(tmp_path, text, delete_note, note_id=0)  # the head goes; E takes its place
+    assert [(t.get("type"), t.get("number")) for t in note_els(dst)[0].iter("tuplet")] == [("start", "1")]

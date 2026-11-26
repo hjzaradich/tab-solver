@@ -41,9 +41,11 @@ def state(session):
 
 
 def same_but_kind(a, b):
-    """Equal views, except that a reopened project says kind "project"."""
+    """Equal views, except that a reopened project says kind "project" (and the two sessions'
+    own counters, revision and document id, which a part change raises)."""
     va, vb = state(a), state(b)
-    va["document"].pop("kind"), vb["document"].pop("kind")
+    for key in ("kind", "revision", "id"):
+        va["document"].pop(key), vb["document"].pop(key)
     return va == vb
 
 

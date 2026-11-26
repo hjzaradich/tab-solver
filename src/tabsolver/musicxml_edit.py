@@ -89,6 +89,9 @@ class EditResult:
     id_map: dict[int, int | None]   # every old note id -> its new id, or None if the note no longer exists
     new_id: int | None = None       # id of a note the edit created
     changed: bool = True            # False: the edit would change nothing, and nothing was written
+    # The part had key (or staff-1 clef) changes that one key (clef) for the whole part replaced.
+    replaced_key_changes: bool = False
+    replaced_clef_changes: bool = False
 
 
 @dataclass
@@ -159,9 +162,13 @@ def set_key(src: Path, dst: Path, *, part: int = 0, fifths: int) -> EditResult:
         fifths_el = ET.Element("fifths")
         key.insert(0, fifths_el)
     fifths_el.text = str(fifths)
+    # A key change: more than one key in force at the notes (a piece may start with none),
+    # or more than one key written.
+    changes = (len({c.key for c in edit.context.values()}) > 1
+               or len({_fifths(k) for k in keys} - {None}) > 1)
     edit.remove_signatures("key", lambda el: True)
     _insert(edit.start_attributes(), key, _AFTER_KEY)
-    return edit.finish(dst)
+    return edit.finish(dst, replaced_key_changes=changes)
 
 
 def set_clef(src: Path, dst: Path, *, part: int = 0, sign: str, line: int,
@@ -198,7 +205,9 @@ def set_clef(src: Path, dst: Path, *, part: int = 0, sign: str, line: int,
     if octave_change:
         ET.SubElement(clef, "clef-octave-change").text = str(octave_change)
     _insert(edit.start_attributes(), clef, _AFTER_CLEF)
-    return edit.finish(dst)
+    changes = (len({_clef_of(c) for c in staff_one}) > 1
+               or len({c.clef for el, c in edit.context.items() if _staff(el) == 1}) > 1)
+    return edit.finish(dst, replaced_clef_changes=changes)
 
 
 def move_note(src: Path, dst: Path, *, part: int = 0, note_id: int, steps: int) -> EditResult:
@@ -376,8 +385,9 @@ class _Edit:
                 if p.has_tie("stop") and g.tie_start and g.onset + g.duration == p.onset:
                     _untie(p.element, "stop")
 
-    def finish(self, dst: Path, created: Element | None = None) -> EditResult:
-        """Derive the alterations again, write what changed, write the file, map the ids."""
+    def finish(self, dst: Path, created: Element | None = None, **replaced: bool) -> EditResult:
+        """Derive the alterations again, write what changed, write the file, map the ids;
+        ``replaced`` passes ``replaced_key_changes``/``replaced_clef_changes`` on."""
         pitched = _walk_part(self.part_el).pitched  # the timing after the edit (it never moves a note)
         context = _context(self.part_el)
         index = {p.element: p.index for p in pitched}
@@ -413,7 +423,7 @@ class _Edit:
         new_ids = {p.element: chain[0].index for chain in final for p in chain}
         self.tree.write(dst, encoding="UTF-8", xml_declaration=True)
         return EditResult({old: new_ids.get(el) for el, old in self.old_ids.items()},
-                          new_ids.get(created) if created is not None else None)
+                          new_ids.get(created) if created is not None else None, **replaced)
 
 
 # ---------------------------------------------------------------- reading symbols
@@ -604,12 +614,21 @@ def _notations(note_el: Element) -> Element:
     return notations
 
 
+def _end_of(el: Element) -> tuple:
+    return (el.tag, el.get("type"), el.get("number", "1"))
+
+
 def _hand_over(src: Element, dst: Element) -> None:
-    """Move ``src``'s slur and tuplet ends to ``dst`` (the note that stays in its place)."""
+    """Move ``src``'s slur and tuplet ends to ``dst`` (the note that stays in its place),
+    except the ends ``dst`` already has: some exporters write a tuplet's ends on every
+    chord note, and a second start would open a second tuplet."""
+    has = {_end_of(e) for n in dst.findall("notations") for e in n if e.tag in _PAIRED}
     for notations in src.findall("notations"):
         for el in [c for c in notations if c.tag in _PAIRED]:
             notations.remove(el)
-            _notations(dst).append(el)
+            if _end_of(el) not in has:
+                _notations(dst).append(el)
+                has.add(_end_of(el))
 
 
 def _drop_pairs(part_el: Element, note_el: Element) -> None:
