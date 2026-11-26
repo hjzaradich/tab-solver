@@ -11,10 +11,10 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import urllib.request
 import os
 import sys
 import time
+import urllib.request
 import webbrowser
 from collections.abc import Sequence
 from pathlib import Path
@@ -110,16 +110,33 @@ def _run_selftest(args: argparse.Namespace) -> int:
             finally:
                 server.stop()
                 session.close()
-    out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    return _report(out, result)
+
+
+def _report(out: Path, result: dict) -> int:
+    """Write a self-test ``result`` to ``out`` and print it; 0 when ok, 1 otherwise.
+
+    Never raises: if ``out`` cannot be written (say its folder is missing) the problem is
+    logged and the exit code is 1, because the file is the only channel a windowed exe has.
+    """
+    try:
+        out.write_text(json.dumps(result, indent=2), encoding="utf-8")
+    except OSError:
+        log.exception("could not write the self-test result to %s", out)
+        return 1
     print(json.dumps(result))
     return 0 if result["ok"] else 1
+
+
+# The self-test talks to its own server: a system proxy setting must never get in the way.
+_DIRECT = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def _fetch(server: AppServer, path: str) -> bytes:
     """GET ``path`` from the running server the way the page does (token + Host header)."""
     req = urllib.request.Request(server.url.rstrip("/") + path,
                                  headers={"X-App-Token": server.token})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with _DIRECT.open(req, timeout=30) as r:
         return r.read()
 
 
@@ -149,9 +166,7 @@ def _run_headless_selftest(args: argparse.Namespace) -> int:
     except Exception as e:
         log.exception("self-test failed")
         result = {"ok": False, "error": repr(e)}
-    Path(args.selftest).write_text(json.dumps(result, indent=2), encoding="utf-8")
-    print(json.dumps(result))
-    return 0 if result["ok"] else 1
+    return _report(Path(args.selftest), result)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

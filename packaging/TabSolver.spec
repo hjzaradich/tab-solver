@@ -11,7 +11,11 @@ from tabapp import __version__  # noqa: E402
 SRC = os.path.join(SPECPATH, "..", "src")
 
 # Windows shows these in the file's Properties dialog and in Task Manager.
-_v = tuple(int(p) for p in (__version__.split(".") + ["0", "0", "0"])[:4])
+import re  # noqa: E402
+
+# "0.2.0rc1" -> (0, 2, 0, 0): leading digits of each of the first three parts, padded to four numbers.
+_parts = [int((re.match(r"\d+", p) or [0])[0]) for p in __version__.split(".")[:3]]
+_v = tuple(_parts + [0] * (4 - len(_parts)))
 VERSION_FILE = os.path.join(CONF["workpath"], "version_info.txt")
 os.makedirs(CONF["workpath"], exist_ok=True)
 with open(VERSION_FILE, "w", encoding="utf-8") as _f:

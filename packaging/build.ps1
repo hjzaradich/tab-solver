@@ -16,20 +16,34 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
 }
 
+function Test-PythonModule {
+    # True when python can find the module. find_spec writes nothing to stderr, which matters:
+    # in Windows PowerShell 5.1 any stderr output from a native command is an error under "Stop".
+    param([string]$Module)
+    & python -c "import importlib.util,sys; sys.exit(0 if importlib.util.find_spec('$Module') else 1)"
+    return ($LASTEXITCODE -eq 0)
+}
+
 function Install-IfMissing {
     param([string]$Module, [string]$Requirement)
-    & python -c "import $Module" 2>$null
-    if ($LASTEXITCODE -ne 0) {
+    if (-not (Test-PythonModule $Module)) {
         Invoke-Native "pip install $Requirement" { python -m pip install $Requirement }
     }
 }
 
 function Invoke-SelfTest {
-    # Runs the exe with a self-test flag, waits, and returns the JSON it wrote (as an object).
-    param([string]$Flag, [string[]]$Extra = @())
+    # Runs the exe with a self-test flag, waits (up to $TimeoutSeconds), and returns the JSON it wrote.
+    param([string]$Flag, [int]$TimeoutSeconds, [string[]]$Extra = @())
     $out = Join-Path ([IO.Path]::GetTempPath()) ("tabsolver-selftest-" + [guid]::NewGuid().ToString("N") + ".json")
     try {
-        $proc = Start-Process -FilePath $exe -ArgumentList (@($Flag, $out) + $Extra) -Wait -PassThru
+        # Start-Process does not quote array elements, so each argument is quoted here (paths may hold spaces).
+        $argText = (@($Flag, $out) + $Extra | ForEach-Object { '"' + $_ + '"' }) -join " "
+        $proc = Start-Process -FilePath $exe -ArgumentList $argText -PassThru
+        if (-not $proc.WaitForExit($TimeoutSeconds * 1000)) {
+            & taskkill /PID $proc.Id /T /F | Out-Null
+            throw "$Flag did not finish within $TimeoutSeconds seconds; it was stopped"
+        }
+        $proc.WaitForExit()  # lets ExitCode settle
         if (-not (Test-Path $out)) { throw "$Flag wrote no result (exit code $($proc.ExitCode))" }
         $text = Get-Content $out -Raw -Encoding UTF8
         Write-Host "--- TabSolver.exe $Flag (exit code $($proc.ExitCode)) ---"
@@ -54,8 +68,8 @@ if (-not (Test-Path $exe)) { throw "the build did not produce $exe" }
 
 # The second run passes a file argument too, to prove "Open with" arguments still parse.
 $sample = Join-Path $repo "src\tabapp\samples\study.musicxml"
-$head = Invoke-SelfTest "--selftest" @($sample)
-$window = Invoke-SelfTest "--window-selftest"
+$head = Invoke-SelfTest "--selftest" 120 @($sample)
+$window = Invoke-SelfTest "--window-selftest" 180
 
 if (-not ($head.ok -and $head.frozen -and $head.webview)) { throw "--selftest did not report ok, frozen and webview all true" }
 if (-not $window.ok) { throw "--window-selftest did not report ok" }
