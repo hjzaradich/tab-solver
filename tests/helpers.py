@@ -19,8 +19,13 @@ def seq(*pitches) -> Score:
     return Score.of(note(i, p, onset=i) for i, p in enumerate(pitches))
 
 
-def xml_note(step, octave, dur=1, *, alter=0, chord=False, grace=False, tie=None, voice=1) -> str:
-    """One MusicXML <note>. ``tie`` is None, "start", "stop" or "both"; a grace note has no duration."""
+def xml_note(step, octave, dur=1, *, alter=0, chord=False, grace=False, tie=None, voice=1,
+             type_=None, dots=0, stem=None, accidental=None, staff=None) -> str:
+    """One MusicXML <note>. ``tie`` is None, "start", "stop" or "both"; a grace note has no duration.
+
+    ``type_`` (<type>), ``dots`` (<dot/> elements), ``stem``, ``accidental`` and ``staff`` are
+    written only when given.
+    """
     parts = ["<note>"]
     if grace:
         parts.append("<grace/>")
@@ -36,7 +41,30 @@ def xml_note(step, octave, dur=1, *, alter=0, chord=False, grace=False, tie=None
         parts.append('<tie type="stop"/>')
     if tie in ("start", "both"):
         parts.append('<tie type="start"/>')
-    parts.append(f"<voice>{voice}</voice></note>")
+    parts.append(f"<voice>{voice}</voice>")
+    if type_ is not None:
+        parts.append(f"<type>{type_}</type>")
+    parts.append("<dot/>" * dots)
+    if accidental is not None:
+        parts.append(f"<accidental>{accidental}</accidental>")
+    if stem is not None:
+        parts.append(f"<stem>{stem}</stem>")
+    if staff is not None:
+        parts.append(f"<staff>{staff}</staff>")
+    parts.append("</note>")
+    return "".join(parts)
+
+
+def xml_rest(dur=1, *, voice=1, type_=None, dots=0, measure=False, staff=None) -> str:
+    """One MusicXML rest; ``measure=True`` writes <rest measure="yes"/>."""
+    rest = '<rest measure="yes"/>' if measure else "<rest/>"
+    parts = [f"<note>{rest}<duration>{dur}</duration><voice>{voice}</voice>"]
+    if type_ is not None:
+        parts.append(f"<type>{type_}</type>")
+    parts.append("<dot/>" * dots)
+    if staff is not None:
+        parts.append(f"<staff>{staff}</staff>")
+    parts.append("</note>")
     return "".join(parts)
 
 

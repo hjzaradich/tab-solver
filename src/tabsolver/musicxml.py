@@ -2,7 +2,10 @@
 
 Reading turns one part of a score-partwise file into a ``Score``: parsing (plain
 XML or zipped .mxl), timing, tie merging and the octave/transpose adjustment to
-sounding pitch. Writing (``write_tab``) copies a file with <string>/<fret> added.
+sounding pitch. ``read_notation`` reads the same part as printed (written spelling,
+note values, rests, key/time/clef per measure) for redrawing the sheet music; it
+shares the timing walk and the tie-chain ids with ``read_score``. Writing
+(``write_tab``) copies a file with <string>/<fret> added.
 It knows nothing about how strings and frets are chosen. Times are quarter notes
 (``Fraction``), pitches are sounding MIDI numbers.
 
@@ -109,6 +112,7 @@ class _Pitched:
     measure: str
     beat: Fraction
     grace: bool
+    measure_index: int = 0  # 0-based position of its <measure> in the part
 
     def has_tie(self, kind: str) -> bool:
         return any(t.get("type") == kind for t in self.element.findall("tie"))
@@ -127,9 +131,45 @@ def _written_pitch(note_el: Element) -> int:
     return 12 * (octave + 1) + step + int(alter)
 
 
+@dataclass
+class _Rest:
+    """A <rest> with its resolved timing; ``measure_index`` is the 0-based measure position."""
+    element: Element
+    onset: Fraction
+    duration: Fraction
+    measure: str
+    beat: Fraction
+    measure_index: int
+
+
+@dataclass
+class _Measure:
+    """One <measure> as walked: where it starts, how long it is, and its <attributes>."""
+    element: Element
+    number: str
+    onset: Fraction
+    length: Fraction
+    attributes: list[Element]
+
+
+@dataclass
+class _Walked:
+    """Everything one timing walk of a part finds; shared by ``read_score`` and ``read_notation``."""
+    pitched: list[_Pitched]
+    rests: list[_Rest]
+    measures: list[_Measure]
+
+
 def _walk(part_el: Element) -> list[_Pitched]:
     """Resolve the timing of every pitched note of a part, in document order."""
+    return _walk_part(part_el).pitched
+
+
+def _walk_part(part_el: Element) -> _Walked:
+    """Resolve the timing of every note and rest of a part, and where each measure starts."""
     result: list[_Pitched] = []
+    rests: list[_Rest] = []
+    measures: list[_Measure] = []
     divisions = Fraction(1)
     furthest = Fraction(0)      # furthest cursor reached so far (across voices)
     last_onset = Fraction(0)
@@ -138,8 +178,10 @@ def _walk(part_el: Element) -> list[_Pitched]:
         measure_start = furthest
         cursor = furthest       # where the next non-chord note starts
         number = m.get("number") or str(position)
+        attributes: list[Element] = []
         for el in m:
             if el.tag == "attributes":
+                attributes.append(el)
                 d = _text(el, "divisions")
                 if d:
                     divisions = _number(d, "<divisions> is not a usable number")
@@ -162,10 +204,14 @@ def _walk(part_el: Element) -> list[_Pitched]:
                     cursor += dur
                     furthest = max(furthest, cursor)
                 if el.find("pitch") is None:    # rest or unpitched
+                    if el.find("rest") is not None:
+                        rests.append(_Rest(el, onset, dur, number, onset - measure_start + 1,
+                                           len(measures)))
                     continue
                 result.append(_Pitched(len(result), el, _written_pitch(el), onset, dur,
-                                       number, onset - measure_start + 1, grace))
-    return result
+                                       number, onset - measure_start + 1, grace, len(measures)))
+        measures.append(_Measure(m, number, measure_start, furthest - measure_start, attributes))
+    return _Walked(result, rests, measures)
 
 
 def _chains(notes: list[_Pitched]) -> list[list[_Pitched]]:
@@ -277,6 +323,198 @@ def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
                           duration=sum((c.duration for c in chain), Fraction(0)),
                           measure=first.measure, beat=first.beat, grace=first.grace))
     return Score.of(notes)
+
+
+# --- The part as printed (for drawing it, not for solving) ---
+
+@dataclass(frozen=True)
+class WrittenNote:
+    """One pitched <note> element as printed: written spelling and octave, note value, stem."""
+    note_id: int              # id of the Note it belongs to (a tie chain's segments share the first id)
+    onset: Fraction           # quarter notes from the start, same clock as Note.onset
+    duration: Fraction        # this element's own duration (0 for a grace note)
+    measure: str
+    beat: Fraction
+    step: str                 # "A".."G" as written
+    alter: int                # as written
+    octave: int               # as written
+    kind: str                 # "whole" | "half" | "quarter" | "eighth" | "16th" | "32nd" | "64th"
+    dots: int
+    voice: str                # "" when the file gives none
+    staff: int                # 1 when the file gives none
+    stem: str | None          # "up" | "down" | None when the file does not say
+    accidental: str | None    # printed <accidental>: "sharp", "flat", "natural", "double-sharp", "double-flat"
+    grace: bool
+    tie_start: bool           # a tie leaves this element
+    tie_stop: bool            # a tie arrives at this element
+
+
+@dataclass(frozen=True)
+class WrittenRest:
+    """One printed <rest>."""
+    onset: Fraction
+    duration: Fraction
+    measure: str
+    beat: Fraction
+    kind: str                 # as WrittenNote.kind; "whole" for a whole-measure rest
+    dots: int
+    voice: str
+    staff: int
+    whole_measure: bool
+
+
+@dataclass(frozen=True)
+class WrittenMeasure:
+    """One <measure>: where it starts, how long it is, and the signatures that appear in it."""
+    number: str
+    onset: Fraction                     # where the measure starts
+    length: Fraction                    # furthest cursor minus start
+    key: int | None                     # <key><fifths> of staff 1 (or unnumbered) appearing here
+    time: tuple[int, int] | None        # <time> beats / beat-type appearing here
+    clef: tuple[str, int, int] | None   # (sign, line, octave_change) of staff 1 appearing here
+
+
+@dataclass(frozen=True)
+class Notation:
+    """One part as printed. Nothing here is shifted to sounding pitch."""
+    notes: tuple[WrittenNote, ...]      # document order
+    rests: tuple[WrittenRest, ...]      # document order
+    measures: tuple[WrittenMeasure, ...]
+    has_printed_accidentals: bool       # any <accidental> element in the part
+
+
+# Note values from longest to shortest, with their length in quarter notes.
+_KINDS = (("whole", Fraction(4)), ("half", Fraction(2)), ("quarter", Fraction(1)),
+          ("eighth", Fraction(1, 2)), ("16th", Fraction(1, 4)), ("32nd", Fraction(1, 8)),
+          ("64th", Fraction(1, 16)))
+_KIND_NAMES = frozenset(name for name, _ in _KINDS)
+# <accidental> texts we can draw; MusicXML spells the double flat "flat-flat".
+_ACCIDENTALS = {"sharp": "sharp", "flat": "flat", "natural": "natural",
+                "double-sharp": "double-sharp", "sharp-sharp": "double-sharp",
+                "flat-flat": "double-flat", "double-flat": "double-flat"}
+_USUAL_CLEF_LINE = {"G": 2, "F": 4, "C": 3}
+
+
+def _kind_of_duration(quarters: Fraction) -> tuple[str, int]:
+    """(kind, dots) for a length in quarters, for notes and rests without a usable <type>.
+
+    Exact values and their one- or two-dot forms are recognised; anything else gets the
+    nearest value that is not longer, without dots (and the shortest value below that).
+    """
+    for name, length in _KINDS:
+        if quarters == length:
+            return name, 0
+        if quarters == length * Fraction(3, 2):
+            return name, 1
+        if quarters == length * Fraction(7, 4):
+            return name, 2
+    for name, length in _KINDS:
+        if length <= quarters:
+            return name, 0
+    return _KINDS[-1][0], 0
+
+
+def _kind_and_dots(el: Element, quarters: Fraction, grace: bool) -> tuple[str, int]:
+    """The note value of a <note> (or rest) from <type> and <dot>, else from its length."""
+    kind = _text(el, "type")
+    if kind in _KIND_NAMES:
+        return kind, len(el.findall("dot"))
+    if grace:
+        return "eighth", 0
+    return _kind_of_duration(quarters)
+
+
+def _staff(el: Element) -> int:
+    text = _text(el, "staff")
+    return int(text) if text is not None and text.isdigit() else 1
+
+
+def _staff_one(el: Element) -> bool:
+    """True for a <key>/<clef>/<time> that belongs to staff 1 (or to every staff)."""
+    return el.get("number") in (None, "1")
+
+
+def _measure_signatures(attributes: list[Element]) -> tuple[int | None, tuple[int, int] | None,
+                                                            tuple[str, int, int] | None]:
+    """(key, time, clef) of staff 1 appearing in a measure's <attributes>; the first of each wins."""
+    key = time = clef = None
+    for attrs in attributes:
+        for el in attrs:
+            if el.tag == "key" and key is None and _staff_one(el):
+                fifths = _text(el, "fifths")
+                if fifths is not None and re.fullmatch(r"[+-]?\d+", fifths):
+                    key = int(fifths)
+            elif el.tag == "time" and time is None and _staff_one(el):
+                beats, beat_type = _text(el, "beats"), _text(el, "beat-type")
+                # Only a plain number over a plain number can be drawn; "3+2" and the like cannot.
+                if beats and beat_type and beats.isdigit() and beat_type.isdigit():
+                    time = (int(beats), int(beat_type))
+            elif el.tag == "clef" and clef is None and _staff_one(el):
+                sign = (_text(el, "sign") or "").upper()
+                line = _text(el, "line")
+                change = _text(el, "clef-octave-change")
+                clef = (sign,
+                        int(line) if line and line.isdigit() else _USUAL_CLEF_LINE.get(sign, 2),
+                        int(change) if change and re.fullmatch(r"[+-]?\d+", change) else 0)
+    return key, time, clef
+
+
+def _voice_counts(walked: _Walked) -> dict[tuple[int, str], int]:
+    """Per (measure index, voice): how many notes and rests that voice has in the measure."""
+    counts: dict[tuple[int, str], int] = {}
+    for item in [*walked.pitched, *walked.rests]:
+        key = (item.measure_index, _text(item.element, "voice", ""))
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def read_notation(path: Path, *, part: int = 0) -> Notation:
+    """Read one part of a MusicXML file as printed, for drawing the sheet music.
+
+    Same file handling, errors (``ValueError``) and timing as ``read_score``; every pitched
+    note's ``note_id`` is the id ``read_score`` gives its Note (a tie chain's segments all
+    carry the first one's id). Pitches are left as written: no octave shift or transposition.
+    Rests with ``print-object="no"`` are left out, since they are not printed.
+    """
+    part_el = _select_part(_score_root(_load_tree(path)), part)
+    walked = _walk_part(part_el)
+    chain_of = {n.index: chain[0].index for chain in _chains(walked.pitched) for n in chain}
+
+    notes = []
+    for p in walked.pitched:
+        el = p.element
+        pitch = el.find("pitch")
+        stem = _text(el, "stem")
+        accidental = _text(el, "accidental")
+        kind, dots = _kind_and_dots(el, p.duration, p.grace)
+        notes.append(WrittenNote(
+            note_id=chain_of[p.index], onset=p.onset, duration=p.duration, measure=p.measure,
+            beat=p.beat, step=_text(pitch, "step"), alter=int(float(_text(pitch, "alter", "0"))),
+            octave=int(_text(pitch, "octave")), kind=kind, dots=dots,
+            voice=_text(el, "voice", ""), staff=_staff(el),
+            stem=stem if stem in ("up", "down") else None,
+            accidental=_ACCIDENTALS.get(accidental) if accidental else None,
+            grace=p.grace, tie_start=p.has_tie("start"), tie_stop=p.has_tie("stop")))
+
+    counts = _voice_counts(walked)
+    rests = []
+    for rest in walked.rests:
+        el = rest.element
+        if el.get("print-object") == "no":
+            continue
+        length = walked.measures[rest.measure_index].length
+        voice = _text(el, "voice", "")
+        # A bar-long rest alone in its voice is the whole-bar rest, whatever its written value.
+        whole = (el.find("rest").get("measure") == "yes"
+                 or (rest.duration == length > 0 and counts[(rest.measure_index, voice)] == 1))
+        kind, dots = ("whole", 0) if whole else _kind_and_dots(el, rest.duration, False)
+        rests.append(WrittenRest(rest.onset, rest.duration, rest.measure, rest.beat, kind, dots,
+                                 voice, _staff(el), whole))
+
+    measures = tuple(WrittenMeasure(m.number, m.onset, m.length, *_measure_signatures(m.attributes))
+                     for m in walked.measures)
+    printed = any(True for _ in part_el.iter("accidental"))
+    return Notation(tuple(notes), tuple(rests), measures, printed)
 
 
 def _clear_tab(note_el: Element) -> None:
