@@ -30,7 +30,7 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `tabsolver` has no runtime dependencies and never imports `tabapp`; it knows nothing
   about pages, scanners or project files.
 - Pitches inside the library are sounding MIDI numbers (middle C = 60); only the MusicXML
-  reader converts octaves.
+  reader converts octaves. Only `musicxml.py` and `musicxml_edit.py` touch XML.
 - String 1 = highest string = index 0 of `open_strings`. Frets in placements, pins, tab and
   output are relative to the capo; reach uses absolute frets. Fingers 0 open, 1–4.
 - Never drop, move or re-pitch a note to make it fit; unplaceable notes stay, flagged.

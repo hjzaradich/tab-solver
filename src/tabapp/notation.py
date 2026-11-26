@@ -14,6 +14,9 @@ continuation and signature belongs to, the "extra" columns where only a rest or 
 continuation begins, and the order of all columns. ``viewmodel.build_score_view`` then
 only joins the layout with the solver's placements.
 
+The rules of key signatures, staff positions and derived accidentals live in
+``tabsolver.written`` (shared with the corrector, ``tabsolver.musicxml_edit``).
+
 Pure functions, no I/O; the page only turns the numbers into pixels. Staff positions
 count diatonic steps: 0 is the bottom line, 4 the middle line, 8 the top line; negative
 and above-8 positions need ledger lines.
@@ -28,16 +31,11 @@ from typing import Sequence
 from tabsolver.musicxml import Notation, WrittenMeasure, WrittenNote
 from tabsolver.render import format_beat
 from tabsolver.score import Score, moments
+from tabsolver.written import TREBLE as _TREBLE, Clef, printed_accidentals, staff_position, usable_clef
 
 __all__ = ["NotationData", "NotationLayout", "build_notation", "clef_view", "key_positions",
            "notation_layout", "staff_position"]
 
-Clef = tuple[str, int, int]  # (sign, line, octave_change), as WrittenMeasure.clef
-
-_STEPS = "CDEFGAB"
-# The note each clef sign marks with its line: G clef G4, F clef F3, C clef C4.
-_REFERENCE = {"G": ("G", 4), "F": ("F", 3), "C": ("C", 4)}
-_TREBLE: Clef = ("G", 2, 0)
 _ASSUMED_LABEL = "No clef in the file; treble clef assumed"
 # Clefs that say nothing about pitch on a five-line staff: drawn as a treble clef, named.
 _UNPITCHED_LABELS = {"TAB": "Tab clef in the file; treble clef used",
@@ -47,9 +45,6 @@ _CLEF_NAMES = {("G", 2): "Treble clef", ("G", 1): "French violin clef", ("F", 4)
                ("C", 2): "Mezzo-soprano clef", ("C", 3): "Alto clef", ("C", 4): "Tenor clef",
                ("C", 5): "Baritone clef"}
 _FLAGS = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4}
-_ACCIDENTAL_OF_ALTER = {0: "natural", 1: "sharp", -1: "flat", 2: "double-sharp", -2: "double-flat"}
-_SHARP_ORDER = "FCGDAEB"
-_FLAT_ORDER = "BEADGCF"
 # Key-signature positions on a treble staff (the usual engraving), and the tenor clef's
 # sharps, which follow their own pattern so that none goes above the staff.
 _TREBLE_SHARPS = (8, 5, 9, 6, 3, 7, 4)
@@ -104,25 +99,9 @@ class NotationLayout:
     moment_ids: tuple[tuple[int, ...], ...]
 
 
-def staff_position(step: str, octave: int, clef: Clef) -> int:
-    """Diatonic staff position of a written pitch on ``clef``: 0 bottom line, 8 top line."""
-    sign, line, octave_change = clef
-    ref_step, ref_octave = _REFERENCE[sign]
-    return (_diatonic(step, octave) - _diatonic(ref_step, ref_octave + octave_change)
-            + 2 * (line - 1))
-
-
-def _diatonic(step: str, octave: int) -> int:
-    return octave * 7 + _STEPS.index(step)
-
-
-def _usable(clef: Clef | None) -> bool:
-    return clef is not None and clef[0] in _REFERENCE and 1 <= clef[1] <= 5
-
-
 def _first_clef(measures: Sequence[WrittenMeasure]) -> Clef | None:
     """The piece's first usable staff-1 clef; later clef changes are not drawn (first version)."""
-    return next((m.clef for m in measures if _usable(m.clef)), None)
+    return next((m.clef for m in measures if usable_clef(m.clef)), None)
 
 
 def clef_view(measures: Sequence[WrittenMeasure]) -> dict:
@@ -158,13 +137,6 @@ def key_positions(clef: Clef) -> dict:
         sharps = [p + offset if p + offset <= 10 else p + offset - 7 for p in _TREBLE_SHARPS]
     flats = [p + offset if p + offset <= 10 else p + offset - 7 for p in _TREBLE_FLATS]
     return {"sharps": sharps, "flats": flats}
-
-
-def _key_alterations(fifths: int) -> dict[str, int]:
-    """Step -> alteration that the key signature ``fifths`` applies to every octave."""
-    if fifths >= 0:
-        return {step: 1 for step in _SHARP_ORDER[:min(fifths, 7)]}
-    return {step: -1 for step in _FLAT_ORDER[:min(-fifths, 7)]}
 
 
 def _voice_order(voice: str) -> tuple:
@@ -299,35 +271,18 @@ def _stems(notes: Sequence[WrittenNote], positions: list[int], first_voice: dict
 def _accidentals(notation: Notation, measures: list[dict]) -> list[str | None]:
     """The accidental to draw before each written note.
 
-    A file that prints accidentals is followed exactly. Otherwise they are derived: in
-    each measure, per (step, octave), the alteration in force starts from the key
-    signature; a note whose alteration differs gets the sign for its own and changes
-    what is in force for the rest of the measure. A note that only continues a tie gets
-    no sign, but its alteration is in force on its line for the rest of its measure (so
-    a plain F after an F# tied over the bar line shows a natural).
+    A file that prints accidentals is followed exactly. Otherwise they are derived with
+    ``tabsolver.written.printed_accidentals`` (the key signature, then the accidentals
+    earlier in the bar per step and octave; a tie continuation gets no sign but keeps
+    its alteration in force, so a plain F after an F# tied over the bar line shows a
+    natural).
     """
     notes = notation.notes
     if notation.has_printed_accidentals:
         return [w.accidental for w in notes]
-    result: list[str | None] = [None] * len(notes)
-    in_force: dict[tuple[str, int], int] = {}
-    key: dict[str, int] = {}
-    current = -1
-    # Time order within a measure; document order breaks ties (voices come after a <backup>).
-    for i in sorted(range(len(notes)), key=lambda i: (notes[i].measure_index, notes[i].onset, i)):
-        w = notes[i]
-        if w.measure_index != current:
-            current = w.measure_index
-            key = _key_alterations(measures[current]["key"]) if current < len(measures) else {}
-            in_force = {}
-        spot = (w.step, w.octave)
-        if w.note_id != i:  # continues a tie: no sign, but its alteration now holds
-            in_force[spot] = w.alter
-            continue
-        if w.alter != in_force.get(spot, key.get(w.step, 0)):
-            result[i] = _ACCIDENTAL_OF_ALTER.get(w.alter)
-            in_force[spot] = w.alter
-    return result
+    # Element i continues a tie when its note's id is not its own index.
+    continues = [w.note_id != i for i, w in enumerate(notes)]
+    return printed_accidentals(notes, continues, [m["key"] for m in measures])
 
 
 # ---------------------------------------------------------------- columns
