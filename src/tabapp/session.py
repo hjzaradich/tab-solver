@@ -24,14 +24,14 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from tabsolver.instrument import PRESETS, Instrument
-from tabsolver.musicxml import list_parts, read_notation, read_score, to_plain_xml, write_tab
+from tabsolver.musicxml import PartReading, list_parts, read_part, to_plain_xml, write_tab
 from tabsolver.render import ascii_tab, format_flags
 from tabsolver.score import Score
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__
 from tabapp.instrument_config import InstrumentConfig, preset_list
-from tabapp.notation import NotationData, build_notation
+from tabapp.notation import NotationLayout, build_notation, notation_layout
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
 from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanResult, audiveris_command,
@@ -83,7 +83,7 @@ class _Loaded:
     solve_ms: int
     # The part as printed, for the sheet music; None when it could not be read. It depends
     # only on the file and the part, so instrument and octave changes keep it.
-    notation: NotationData | None = None
+    notation: NotationLayout | None = None
 
 
 class Session:
@@ -111,6 +111,7 @@ class Session:
         self._loaded: _Loaded | None = None
         # Counts loaded documents (any kind), so the page can tell two files of one name apart.
         self._revision = 0
+        self._notation_failed = 0  # revision whose sheet music failed to show (logged once)
         self._pins: Pins = {}
         self._notices: list[str] = []
         # Scan fields: see the comment at the top of "Scanning".
@@ -176,9 +177,21 @@ class Session:
     def _score_view(self) -> dict | None:
         if self._loaded is None:
             return None
-        score = build_score_view(self._loaded.score, self._loaded.solution, self._inst, self._pins,
-                                 self._loaded.notation)
-        score["stats"]["solve_ms"] = self._loaded.solve_ms
+        loaded = self._loaded
+        score = None
+        if loaded.notation is not None:
+            try:
+                score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins,
+                                         loaded.notation)
+            except Exception:
+                # WHY: the tab must never fail because of the sheet music. Logged once per
+                # document, since every command would hit it again.
+                if self._notation_failed != self._revision:
+                    self._notation_failed = self._revision
+                    log.exception("the sheet music could not be shown; showing the tab only")
+        if score is None:
+            score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins)
+        score["stats"]["solve_ms"] = loaded.solve_ms
         return score
 
     # --- Opening ---
@@ -259,10 +272,10 @@ class Session:
                 raise ValueError("the file has no parts.")
             if part >= len(parts):
                 raise ValueError(f"This file has no part {part}.")
-            score = self._read(incoming, cfg, inst, part)
+            reading, score = self._read(incoming, cfg, inst, part)
             pins = _fitting_pins(project.pins, score, inst) if project else {}
             solution, ms = _timed_solve(score, inst, pins)
-            notation = _read_notation(incoming, part)
+            notation = _read_notation(reading, part, score)
             os.replace(incoming, self._work_dir / _SOURCE)
         except (ValueError, OSError) as e:
             incoming.unlink(missing_ok=True)
@@ -500,7 +513,7 @@ class Session:
 
             loaded, pins = self._loaded, dict(self._pins)
             if self._loaded is not None:
-                score = self._reread(cfg, inst, part)
+                reading, score = self._reread(cfg, inst, part)
                 if part != self._loaded.part:
                     pins = {}  # note ids belong to a part, so no pin carries over
                 else:
@@ -508,7 +521,7 @@ class Session:
                 solution, ms = _timed_solve(score, inst, pins)
                 notation = self._loaded.notation
                 if part != self._loaded.part:
-                    notation = _read_notation(self._work_dir / _SOURCE, part)
+                    notation = _read_notation(reading, part, score)
                 loaded = dataclasses.replace(self._loaded, part=part, score=score,
                                              solution=solution, solve_ms=ms, notation=notation)
             dropped = len(self._pins) - len(pins)
@@ -661,12 +674,17 @@ class Session:
 
     # --- Shared helpers ---
 
-    def _read(self, source: Path, cfg: InstrumentConfig, inst: Instrument, part: int) -> Score:
-        """Read ``part`` of ``source`` the way ``cfg``/``inst`` say; errors go to the caller."""
-        return read_score(source, part=part, octave_shift=cfg.octave_shift,
-                          default_octave_shift=inst.written_octave_shift)
+    def _read(self, source: Path, cfg: InstrumentConfig, inst: Instrument,
+              part: int) -> tuple[PartReading, Score]:
+        """Read ``part`` of ``source`` the way ``cfg``/``inst`` say; errors go to the caller.
 
-    def _reread(self, cfg: InstrumentConfig, inst: Instrument, part: int) -> Score:
+        The ``PartReading`` is returned too, so the sheet music can come from the same walk.
+        """
+        reading = read_part(source, part=part)
+        return reading, reading.score(octave_shift=cfg.octave_shift,
+                                      default_octave_shift=inst.written_octave_shift)
+
+    def _reread(self, cfg: InstrumentConfig, inst: Instrument, part: int) -> tuple[PartReading, Score]:
         """Read ``part`` of the open document again; any failure is a SessionError naming the part."""
         # The player sees parts numbered from 1; the index is 0-based.
         message = f"Cannot read part {part + 1} of {self._loaded.doc.name}"
@@ -755,14 +773,14 @@ def _fitting_pins(pins: Pins, score: Score, inst: Instrument) -> Pins:
             if nid in pitches and spot in inst.positions(pitches[nid])}
 
 
-def _read_notation(source: Path, part: int) -> NotationData | None:
+def _read_notation(reading: PartReading, part: int, score: Score) -> NotationLayout | None:
     """The sheet music of ``part``, or None (logged) when it cannot be read.
 
     WHY never raise: the tab is the app's purpose; a file the tab can use must open
     even when something about its printed form defeats the notation reader.
     """
     try:
-        return build_notation(read_notation(source, part=part))
+        return notation_layout(score, build_notation(reading.notation()))
     except Exception:
         log.exception("the sheet music of part %d could not be read; showing the tab only", part + 1)
         return None

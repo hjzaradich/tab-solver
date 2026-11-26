@@ -539,7 +539,7 @@ def test_unexpected_reader_error_is_a_session_error(session, monkeypatch, caplog
     def broken(*args, **kwargs):
         raise RuntimeError("reader bug")
 
-    monkeypatch.setattr("tabapp.session.read_score", broken)
+    monkeypatch.setattr("tabapp.session.read_part", broken)
     caplog.set_level(logging.INFO, logger="tabapp")
     with pytest.raises(SessionError) as e:
         session.open_path(STUDY, "other.musicxml")
@@ -641,7 +641,7 @@ def test_octave_change_does_not_reread_the_notation(session, monkeypatch):
     def refuse(*args, **kwargs):
         raise AssertionError("the notation was read again")
 
-    monkeypatch.setattr("tabapp.session.read_notation", refuse)
+    monkeypatch.setattr("tabsolver.musicxml.PartReading.notation", refuse)
     assert session.set_instrument({"octave_shift": 0})["score"]["notation"] is not None
 
 
@@ -656,7 +656,7 @@ def test_unreadable_notation_still_opens_the_tab(session, monkeypatch, caplog):
     def broken(*args, **kwargs):
         raise ValueError("notation bug")
 
-    monkeypatch.setattr("tabapp.session.read_notation", broken)
+    monkeypatch.setattr("tabsolver.musicxml.PartReading.notation", broken)
     caplog.set_level(logging.INFO, logger="tabapp")
     v = session.open_path(STUDY)
     assert v["score"]["stats"]["notes"] == 15 and v["score"]["notation"] is None
@@ -704,3 +704,28 @@ def test_set_display_with_a_document_keeps_it(session):
     session.pin(0, 2, 5)
     v = session.set_display({"show_notation": True})
     assert v["pins"] == {"0": [2, 5]} and v["document"]["name"] == "study.musicxml"
+
+
+
+def test_a_failing_notation_merge_still_shows_the_tab(session, monkeypatch, caplog):
+    import tabapp.session as session_module
+
+    real = session_module.build_score_view
+
+    def merge_fails(score, solution, inst, pins, notation=None):
+        if notation is not None:
+            raise RuntimeError("merge bug")
+        return real(score, solution, inst, pins, notation)
+
+    monkeypatch.setattr(session_module, "build_score_view", merge_fails)
+    caplog.set_level(logging.INFO, logger="tabapp")
+    v = session.open_path(STUDY)
+    assert v["score"]["stats"]["notes"] == 15 and v["score"]["notation"] is None
+    assert all(m["extra"] is False and n["notation"] is None for m in v["score"]["moments"] for n in m["notes"])
+    session.view()
+    session.pin(0, 2, 5)
+    logged = [r for r in caplog.records if "sheet music" in r.getMessage() and r.exc_info]
+    assert len(logged) == 1        # once per document, not on every view
+    session.open_path(STUDY)
+    logged = [r for r in caplog.records if "sheet music" in r.getMessage() and r.exc_info]
+    assert len(logged) == 2

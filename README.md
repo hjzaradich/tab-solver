@@ -259,7 +259,7 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1112 passed, 1 opt-in test deselected (2026-11-25, after the sheet music was added; 105 s on a busy machine where the earlier 978-test suite took 135 s at the same time, about 68 s when quiet) |
+| Automated tests (`python -m pytest`) | 1127 passed, 1 opt-in test deselected (2026-11-25, after the sheet-music review fixes; 134 s on a busy machine where the earlier 978-test suite took 135 s at the same time, about 68 s when quiet) |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 30 s) |
 | **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |

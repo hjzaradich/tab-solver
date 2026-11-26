@@ -4,7 +4,8 @@ Reading turns one part of a score-partwise file into a ``Score``: parsing (plain
 XML or zipped .mxl), timing, tie merging and the octave/transpose adjustment to
 sounding pitch. ``read_notation`` reads the same part as printed (written spelling,
 note values, rests, key/time/clef per measure) for redrawing the sheet music; it
-shares the timing walk and the tie-chain ids with ``read_score``. Writing
+shares the timing walk and the tie-chain ids with ``read_score``; ``read_part``
+walks a part once for both. Writing
 (``write_tab``) copies a file with <string>/<fret> added.
 It knows nothing about how strings and frets are chosen. Times are quarter notes
 (``Fraction``), pitches are sounding MIDI numbers.
@@ -87,6 +88,8 @@ def _number(text: str | None, message: str) -> Fraction:
     """
     if text is None or not _PLAIN_NUMBER.fullmatch(text):
         raise ValueError(message)
+    if text.isascii() and text.isdigit():
+        return Fraction(int(text))  # the common case; parsing the text as a Fraction is slower
     try:
         return Fraction(text)
     except (TypeError, ValueError, ZeroDivisionError):
@@ -198,9 +201,10 @@ def _walk_part(part_el: Element) -> _Walked:
                 dur = Fraction(0) if grace else (
                     _duration(el, "a note has no usable duration") / divisions)
                 # A chord note shares the previous note's start and does not advance time.
-                onset = last_onset if el.find("chord") is not None else cursor
+                chord = el.find("chord") is not None
+                onset = last_onset if chord else cursor
                 last_onset = onset
-                if el.find("chord") is None and not grace:
+                if not chord and not grace:
                     cursor += dur
                     furthest = max(furthest, cursor)
                 if el.find("pitch") is None:    # rest or unpitched
@@ -307,6 +311,40 @@ def to_plain_xml(src: Path, dst: Path) -> None:
     _load_tree(src).write(dst, encoding="UTF-8", xml_declaration=True)
 
 
+class PartReading:
+    """One part of a file, parsed and walked once; both readings come from the same walk.
+
+    ``read_part`` makes one; ``score()`` is what ``read_score`` returns and ``notation()``
+    what ``read_notation`` returns. WHY: opening a piece needs both, and the timing walk
+    is most of the cost of each.
+    """
+
+    def __init__(self, part_el: Element) -> None:
+        self._part_el = part_el
+        self._walked = _walk_part(part_el)
+        self._chains = _chains(self._walked.pitched)
+
+    def score(self, *, octave_shift: int | None = None, default_octave_shift: int = 0) -> Score:
+        """The part as a ``Score`` (see ``read_score``)."""
+        shift = _shift(self._part_el, octave_shift, default_octave_shift)
+        notes = []
+        for chain in self._chains:
+            first = chain[0]
+            notes.append(Note(id=first.index, pitch=first.pitch + shift, onset=first.onset,
+                              duration=sum((c.duration for c in chain), Fraction(0)),
+                              measure=first.measure, beat=first.beat, grace=first.grace))
+        return Score.of(notes)
+
+    def notation(self) -> Notation:
+        """The part as printed (see ``read_notation``)."""
+        return _notation_of(self._part_el, self._walked, self._chains)
+
+
+def read_part(path: Path, *, part: int = 0) -> PartReading:
+    """Parse ``path`` and walk its ``part``-th part once; errors as ``read_score``."""
+    return PartReading(_select_part(_score_root(_load_tree(path)), part))
+
+
 def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
                default_octave_shift: int = 0) -> Score:
     """Read one part of a MusicXML (.musicxml, .xml or .mxl) file into a Score.
@@ -314,15 +352,8 @@ def read_score(path: Path, *, part: int = 0, octave_shift: int | None = None,
     Rests and unpitched notes are skipped, tied notes are merged (keeping the first
     note's id), and pitches are shifted to sounding pitch (see ``_shift``).
     """
-    part_el = _select_part(_score_root(_load_tree(path)), part)
-    shift = _shift(part_el, octave_shift, default_octave_shift)
-    notes = []
-    for chain in _chains(_walk(part_el)):
-        first = chain[0]
-        notes.append(Note(id=first.index, pitch=first.pitch + shift, onset=first.onset,
-                          duration=sum((c.duration for c in chain), Fraction(0)),
-                          measure=first.measure, beat=first.beat, grace=first.grace))
-    return Score.of(notes)
+    return read_part(path, part=part).score(octave_shift=octave_shift,
+                                            default_octave_shift=default_octave_shift)
 
 
 # --- The part as printed (for drawing it, not for solving) ---
@@ -347,6 +378,9 @@ class WrittenNote:
     grace: bool
     tie_start: bool           # a tie leaves this element
     tie_stop: bool            # a tie arrives at this element
+    # 0-based position of the <measure> it was read in. WHY not derived from the onset: a
+    # grace note at the end of a bar has the next bar's start as its onset.
+    measure_index: int = 0
 
 
 @dataclass(frozen=True)
@@ -361,6 +395,7 @@ class WrittenRest:
     voice: str
     staff: int
     whole_measure: bool
+    measure_index: int = 0    # 0-based position of the <measure> it was read in
 
 
 @dataclass(frozen=True)
@@ -476,9 +511,12 @@ def read_notation(path: Path, *, part: int = 0) -> Notation:
     carry the first one's id). Pitches are left as written: no octave shift or transposition.
     Rests with ``print-object="no"`` are left out, since they are not printed.
     """
-    part_el = _select_part(_score_root(_load_tree(path)), part)
-    walked = _walk_part(part_el)
-    chain_of = {n.index: chain[0].index for chain in _chains(walked.pitched) for n in chain}
+    return read_part(path, part=part).notation()
+
+
+def _notation_of(part_el: Element, walked: _Walked, chains: list[list[_Pitched]]) -> Notation:
+    """The ``Notation`` of a walked part (see ``read_notation``)."""
+    chain_of = {n.index: chain[0].index for chain in chains for n in chain}
 
     notes = []
     for p in walked.pitched:
@@ -494,7 +532,8 @@ def read_notation(path: Path, *, part: int = 0) -> Notation:
             voice=_text(el, "voice", ""), staff=_staff(el),
             stem=stem if stem in ("up", "down") else None,
             accidental=_ACCIDENTALS.get(accidental) if accidental else None,
-            grace=p.grace, tie_start=p.has_tie("start"), tie_stop=p.has_tie("stop")))
+            grace=p.grace, tie_start=p.has_tie("start"), tie_stop=p.has_tie("stop"),
+            measure_index=p.measure_index))
 
     counts = _voice_counts(walked)
     rests = []
@@ -509,7 +548,7 @@ def read_notation(path: Path, *, part: int = 0) -> Notation:
                  or (rest.duration == length > 0 and counts[(rest.measure_index, voice)] == 1))
         kind, dots = ("whole", 0) if whole else _kind_and_dots(el, rest.duration, False)
         rests.append(WrittenRest(rest.onset, rest.duration, rest.measure, rest.beat, kind, dots,
-                                 voice, _staff(el), whole))
+                                 voice, _staff(el), whole, rest.measure_index))
 
     measures = tuple(WrittenMeasure(m.number, m.onset, m.length, *_measure_signatures(m.attributes))
                      for m in walked.measures)

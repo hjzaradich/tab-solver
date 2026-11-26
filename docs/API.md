@@ -351,8 +351,9 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.notation.clef.sign` | string | `"G"`, `"F"` or `"C"` |
 | `score.notation.clef.line` | int | Staff line the clef sits on, 1 = bottom (treble 2, bass 4, alto 3, tenor 4) |
 | `score.notation.clef.octave_change` | int | `-1` for a treble clef with a small 8 below (guitar music), else usually 0 |
-| `score.notation.clef.assumed` | bool | True when the file has no usable clef (scans often lose it); a treble clef is drawn muted |
-| `score.notation.clef.label` | string | Words for the clef: `Treble clef`, `Treble clef, sounding an octave lower`, `Bass clef`, `Alto clef`, `Tenor clef`, …; when assumed `No clef in the file; treble clef assumed` (the clef's tooltip) |
+| `score.notation.clef.assumed` | bool | True when the file has no usable clef (scans often lose it, and a TAB or percussion clef says nothing about pitch); a treble clef is drawn muted |
+| `score.notation.clef.label` | string | Words for the clef: `Treble clef`, `Treble clef, sounding an octave lower`, `Bass clef`, `Alto clef`, `Tenor clef`, …; when assumed `No clef in the file; treble clef assumed`, `Tab clef in the file; treble clef used` or `Percussion clef in the file; treble clef used` (the clef's tooltip) |
+| `score.notation.clef.ottava` | int | `-1`: draw a small 8 under the clef (sounds an octave lower: guitar and bass-guitar music); `1`: an 8 over it; `0`: none. Any sign |
 | `score.notation.key_positions` | object | Where a key signature's accidentals go on this clef |
 | `score.notation.key_positions.sharps` | list of int | Staff positions of the sharps in order F C G D A E B (treble: `[8, 5, 9, 6, 3, 7, 4]`) |
 | `score.notation.key_positions.flats` | list of int | Staff positions of the flats in order B E A D G C F (treble: `[4, 7, 3, 6, 2, 5, 1]`) |
@@ -387,14 +388,18 @@ starts; elsewhere the rests and tie continuations join that note's moment.
 | `score.moments[].rests[].kind` | string | `"whole"`, `"half"`, `"quarter"`, `"eighth"`, `"16th"`, `"32nd"`, `"64th"` |
 | `score.moments[].rests[].dots` | int | Dots after the rest |
 | `score.moments[].rests[].row` | string | `"middle"` when its measure has one voice; with several, `"upper"` for the first voice and `"lower"` for the others |
-| `score.moments[].rests[].whole_measure` | bool | A whole-bar rest (`<rest measure="yes">`, or a rest as long as the bar alone in its voice): drawn as a whole rest centred in the bar |
+| `score.moments[].rests[].whole_measure` | bool | A whole-bar rest (`<rest measure="yes">`, or a rest as long as the bar alone in its voice): drawn as a whole rest |
+| `score.moments[].rests[].centered` | bool | Draw it in the middle of its bar instead of in its column (whole-bar rests) |
 | `score.moments[].tied[].position` | int | Staff position |
 | `score.moments[].tied[].head` | string | `"whole"` (open, no stem), `"half"` (open) or `"filled"` |
 | `score.moments[].tied[].stem` | string or null | `"up"`, `"down"`, or `null` (whole notes) |
 | `score.moments[].tied[].stem_span` | int or null | See `notation.stem_span` below |
+| `score.moments[].tied[].stem_to` | int or null | See `notation.stem_to` below |
 | `score.moments[].tied[].flags` | int | Flags on the stem (eighth 1 … 64th 4) |
 | `score.moments[].tied[].dots` | int | Dots |
+| `score.moments[].tied[].dot_shift` | int | See `notation.dot_shift` below |
 | `score.moments[].tied[].tie_out` | bool | Another tie leaves this head too |
+| `score.moments[].tied[].tie_side` | string | `"over"` or `"under"`: the side the arriving (and any leaving) tie arc bends to |
 
 #### score.moments[].notes[]
 
@@ -419,11 +424,14 @@ starts; elsewhere the rests and tie continuations join that note's moment.
 | `score.moments[].notes[].notation.position` | int | Staff position of the written pitch on the clef (E4 on a treble staff is 0, B4 4, F5 8, C4 -2) |
 | `score.moments[].notes[].notation.head` | string | `"whole"` (open, no stem), `"half"` (open, stem) or `"filled"` |
 | `score.moments[].notes[].notation.stem` | string or null | `"up"` or `"down"`: the file's direction; else up for grace notes; else, in a measure with several voices, up for the first voice and down for the others; else away from the note furthest from the middle line. `null` for whole notes |
-| `score.moments[].notes[].notation.stem_span` | int or null | The notes of a chord share one stem, drawn by the head at its root (the lowest for an up stem, the highest for a down stem) with `stem_span` = staff positions from that head to the chord's other end (0 for a single note). The other heads have `null` and draw no stem or flags |
+| `score.moments[].notes[].notation.stem_span` | int or null | The notes of a chord share one stem, drawn by the head at its root (the lowest for an up stem, the highest for a down stem) with `stem_span` = staff positions from that head to the chord's other end (0 for a single note). The other heads have `null` and draw no stem or flags. Grace notes never share a stem: each has its own column |
+| `score.moments[].notes[].notation.stem_to` | int or null | Staff position where the stem ends (set with `stem_span`): 7 positions past the chord's far head (5 for a grace note), and at least at the middle line (4), as in printed music. The flags hang from there |
 | `score.moments[].notes[].notation.flags` | int | eighth 1, 16th 2, 32nd 3, 64th 4, else 0; grace notes 1 |
 | `score.moments[].notes[].notation.dots` | int | Dots |
-| `score.moments[].notes[].notation.accidental` | string or null | `"sharp"`, `"flat"`, `"natural"`, `"double-sharp"`, `"double-flat"` or `null`. A file that prints accidentals (`<accidental>`) is followed exactly; otherwise they are worked out from the key signature and the accidentals earlier in the bar (per step and octave) |
+| `score.moments[].notes[].notation.dot_shift` | int | Staff positions the dots sit above the head: 1 for a head on a line (dots go in the space above), 0 for a head in a space |
+| `score.moments[].notes[].notation.accidental` | string or null | `"sharp"`, `"flat"`, `"natural"`, `"double-sharp"`, `"double-flat"` or `null`. A file that prints accidentals (`<accidental>`) is followed exactly; otherwise they are worked out from the key signature and the accidentals earlier in the bar (per step and octave). A note tied over the bar line gets none, but keeps its alteration in force on its line for that bar (so a plain F after a tied-over F♯ shows a natural) |
 | `score.moments[].notes[].notation.tie_out` | bool | A tie leaves this head (drawn as a short arc to the right; the continuation's head in a later column gets one from the left) |
+| `score.moments[].notes[].notation.tie_side` | string | `"under"` or `"over"`: ties bend away from the stem (under an up stem, over a down stem); without a stem, under below the middle line and over from it up |
 | `score.moments[].notes[].notation.grace` | bool | A grace note (drawn at 65 % size) |
 
 #### score.moments[].notes[].alternatives[]
@@ -499,8 +507,9 @@ the top line, while `name` is the sounding B4):
       {"string": 2, "fret": 12, "extra": 0.5, "current": false},
       {"string": 3, "fret": 16, "extra": 0.9, "current": false}
     ],
-    "notation": {"position": 11, "head": "half", "stem": "up", "stem_span": 0, "flags": 0,
-                 "dots": 0, "accidental": null, "tie_out": false, "grace": false}
+    "notation": {"position": 11, "head": "half", "stem": "up", "stem_span": 0, "stem_to": 18,
+                 "flags": 0, "dots": 0, "dot_shift": 0, "accidental": null, "tie_out": false,
+                 "tie_side": "under", "grace": false}
   }],
   "extra": false, "key": 0, "key_change": false, "time": null, "rests": [], "tied": []
 }
@@ -511,8 +520,8 @@ and an extra moment, where the C5 tied over from bar 2 continues (no fret number
 ```json
 {"index": 6, "measure": "3", "beat": "1", "onset": 8.0, "flag": null, "flag_titles": [],
  "notes": [], "extra": true, "key": 0, "key_change": false, "time": null, "rests": [],
- "tied": [{"position": 5, "head": "filled", "stem": "down", "stem_span": 0, "flags": 0,
-           "dots": 0, "tie_out": false}]}
+ "tied": [{"position": 5, "head": "filled", "stem": "down", "stem_span": 0, "stem_to": -2,
+           "flags": 0, "dots": 0, "dot_shift": 0, "tie_out": false, "tie_side": "over"}]}
 ```
 
 and its `stats`: `{"notes": 15, "placed": 15, "unplaced": 0, "released": 1, "unplayable": 1,

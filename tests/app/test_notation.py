@@ -61,7 +61,7 @@ def test_clef_labels(clef, label):
     measures = (WrittenMeasure("1", Fraction(0), Fraction(4), 0, None, clef),)
     view = clef_view(measures)
     assert view == {"sign": clef[0], "line": clef[1], "octave_change": clef[2], "assumed": False,
-                    "label": label}
+                    "label": label, "ottava": max(-1, min(1, clef[2]))}
 
 
 def test_first_clef_of_the_piece_wins():
@@ -71,11 +71,23 @@ def test_first_clef_of_the_piece_wins():
     assert clef_view(measures)["label"] == "Bass clef"
 
 
-@pytest.mark.parametrize("clef", [None, ("PERCUSSION", 2, 0), ("TAB", 5, 0)])
-def test_assumed_treble_clef(clef):
+@pytest.mark.parametrize("clef, label", [
+    (None, "No clef in the file; treble clef assumed"),
+    (("PERCUSSION", 2, 0), "Percussion clef in the file; treble clef used"),
+    (("TAB", 5, 0), "Tab clef in the file; treble clef used"),
+])
+def test_assumed_treble_clef(clef, label):
     measures = (WrittenMeasure("1", Fraction(0), Fraction(4), None, None, clef),)
     assert clef_view(measures) == {"sign": "G", "line": 2, "octave_change": 0, "assumed": True,
-                                   "label": "No clef in the file; treble clef assumed"}
+                                   "label": label, "ottava": 0}
+
+
+def test_a_real_clef_after_a_tab_clef_wins():
+    measures = (WrittenMeasure("1", Fraction(0), Fraction(4), None, None, ("TAB", 5, 0)),
+                WrittenMeasure("2", Fraction(4), Fraction(4), None, None, ("F", 4, -1)))
+    view = clef_view(measures)
+    assert (view["label"], view["assumed"], view["ottava"]) == (
+        "Bass clef, sounding an octave lower", False, -1)
 
 
 def test_key_positions_per_clef():
@@ -140,7 +152,7 @@ def test_stem_by_voice(tmp_path):
 def test_voices_sort_numerically():
     measures = (WrittenMeasure("1", Fraction(0), Fraction(1), None, None, TREBLE),)
     notes = tuple(WrittenNote(i, Fraction(0), Fraction(1), "1", Fraction(1), "C", 0, 5, "quarter", 0,
-                              voice, 1, None, None, False, False, False)
+                              voice, 1, None, None, False, False, False, 0)
                   for i, voice in enumerate(["10", "9"]))
     data = build_notation(Notation(notes, (), measures, False))
     assert [h["stem"] for h in data.heads] == ["down", "up"]
@@ -198,9 +210,26 @@ def test_flat_keys(tmp_path):
 
 
 def test_tie_continuation_gets_no_accidental(tmp_path):
+    # The F# tied over the bar line keeps F# in force on that line for the rest of bar 2.
     data = build(tmp_path, [n("F", 4, 4, alter=1, tie="start"), n("F", 4, 2, alter=1, tie="stop")
                             + n("F", 4, 2, alter=1)], treble())
-    assert [h["accidental"] for h in data.heads] == ["sharp", None, "sharp"]
+    assert [h["accidental"] for h in data.heads] == ["sharp", None, None]
+
+
+def test_courtesy_natural_after_a_tie_over_the_bar_line(tmp_path):
+    data = build(tmp_path, [n("F", 4, 4, alter=1, tie="start"), n("F", 4, 2, alter=1, tie="stop")
+                            + n("F", 4, 2)], treble())
+    assert [h["accidental"] for h in data.heads] == ["sharp", None, "natural"]
+
+
+def test_grace_note_at_the_end_of_a_bar_keeps_its_own_bar(tmp_path):
+    # Bar 1 in C ends with a B4 grace note; bar 2 changes to one flat. The grace note's
+    # onset is bar 2's start, but it is read in bar 1: B natural, no sign.
+    change = "<attributes><key><fifths>-1</fifths></key></attributes>"
+    data = build(tmp_path, [n("C", 5, 4) + n("B", 4, grace=True), change + n("B", 4, 4, alter=-1)],
+                 treble("<key><fifths>0</fifths></key>"))
+    assert [h["accidental"] for h in data.heads] == [None, None, None]
+    assert [h["measure_index"] for h in data.heads] == [0, 0, 1]
 
 
 def test_printed_accidentals_are_used_exactly(tmp_path):
@@ -231,7 +260,8 @@ def test_rest_rows(tmp_path):
     data = build(tmp_path, [one_voice, two_voices], treble())
     assert [(x["measure"], x["row"], x["whole_measure"]) for x in data.rests] == [
         ("1", "middle", False), ("2", "upper", False), ("2", "lower", True)]
-    assert set(data.rests[0]) == {"onset", "measure", "beat", "kind", "dots", "row", "whole_measure"}
+    assert set(data.rests[0]) == {"onset", "measure", "measure_index", "beat", "kind", "dots", "row",
+                                "whole_measure", "centered"}
 
 
 # --- measures ---
@@ -254,3 +284,49 @@ def test_study():
     # Bar 1 has two voices: the melody's stems go up, voice 2's whole note has none.
     assert [h["stem"] for h in data.heads[:4]] == ["up"] * 4
     assert [(x["measure"], x["row"]) for x in data.rests] == [("3", "middle"), ("4", "upper")]
+
+
+
+# --- grace notes: one stem each, as each gets its own column ---
+
+def test_two_grace_notes_each_have_their_own_stem(tmp_path):
+    body = n("C", 5, 2) + n("D", 5, grace=True) + n("E", 5, grace=True) + n("F", 5, 2)
+    data = build(tmp_path, [body], treble())
+    assert [(h["position"], h["grace"], h["stem"], h["stem_span"], h["flags"]) for h in data.heads] == [
+        (5, False, "down", 0, 0), (6, True, "up", 0, 1), (7, True, "up", 0, 1), (8, False, "down", 0, 0)]
+
+
+def test_grace_chord_notes_each_have_their_own_stem(tmp_path):
+    body = n("D", 5, grace=True) + n("F", 5, grace=True, chord=True) + n("E", 5, 4)
+    data = build(tmp_path, [body], treble())
+    assert [(h["stem"], h["stem_span"]) for h in data.heads[:2]] == [("up", 0), ("up", 0)]
+
+
+# --- placement details decided in Python ---
+
+def test_dot_shift(tmp_path):
+    # A head on a line puts its dot in the space above; a head in a space keeps it there.
+    data = build(tmp_path, [n("B", 4, 3, type_="half", dots=1) + n("C", 5, 1, type_="quarter")], treble())
+    assert [h["dot_shift"] for h in data.heads] == [1, 0]
+
+
+def test_tie_side(tmp_path):
+    # Ties bend away from the stem: under an up stem, over a down stem; a whole note low on
+    # the staff ties under, high on the staff over.
+    body = n("C", 4, 1, tie="start") + n("C", 4, 1, tie="stop") + n("A", 5, 1, tie="start") + n("A", 5, 1, tie="stop")
+    data = build(tmp_path, [body, n("D", 4, 4, tie="start"), n("D", 4, 4, tie="stop")], treble())
+    assert [h["tie_side"] for h in data.heads] == ["under", "under", "over", "over", "under", "under"]
+
+
+def test_stem_to(tmp_path):
+    body = (n("E", 5) + n("A", 3) + n("C", 6)
+            + n("C", 4) + n("E", 4, chord=True) + n("D", 5, grace=True) + n("D", 5))
+    data = build(tmp_path, [body], treble())
+    # Three and a half spaces from the head (7 positions); a stem always reaches the middle
+    # line; a chord's stem passes its other heads; a grace note's stem is 5 positions.
+    assert [h["stem_to"] for h in data.heads] == [0, 4, 4, 7, None, 11, -1]
+
+
+def test_whole_bar_rest_is_centred(tmp_path):
+    data = build(tmp_path, [r(4), r(1) + n("C", 5, 3)], treble())
+    assert [(x["whole_measure"], x["centered"]) for x in data.rests] == [(True, True), (False, False)]

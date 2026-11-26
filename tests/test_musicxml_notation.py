@@ -99,8 +99,8 @@ def test_rests(tmp_path):
     body = r(1, type_="quarter") + n("C", 4) + r(2, type_="half")
     notation = load(tmp_path, xml_score([body]))
     assert notation.rests == (
-        WrittenRest(Fraction(0), Fraction(1), "1", Fraction(1), "quarter", 0, "1", 1, False),
-        WrittenRest(Fraction(2), Fraction(2), "1", Fraction(3), "half", 0, "1", 1, False),
+        WrittenRest(Fraction(0), Fraction(1), "1", Fraction(1), "quarter", 0, "1", 1, False, 0),
+        WrittenRest(Fraction(2), Fraction(2), "1", Fraction(3), "half", 0, "1", 1, False, 0),
     )
 
 
@@ -234,3 +234,11 @@ def test_second_part(tmp_path):
 
     notation = load(tmp_path, TWO_PART_SCORE.format(p1=n("E", 5), p2=n("E", 3)), part=1)
     assert [(w.step, w.octave) for w in notation.notes] == [("E", 3)]
+
+
+def test_measure_index_is_the_bar_the_element_was_read_in(tmp_path):
+    # The grace note ends bar 1: its onset is bar 2's start, but it belongs to bar 1.
+    notation = load(tmp_path, xml_score([n("C", 4, 4) + n("B", 4, grace=True), r(2) + n("D", 4, 2)]))
+    assert [(w.step, w.onset, w.measure_index) for w in notation.notes] == [
+        ("C", 0, 0), ("B", 4, 0), ("D", 6, 1)]
+    assert [x.measure_index for x in notation.rests] == [1]

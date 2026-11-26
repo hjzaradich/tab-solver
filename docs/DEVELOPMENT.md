@@ -274,13 +274,16 @@ Use the bridge only for what needs the desktop: native dialogs, file paths, laun
 
 ### …change how the sheet music is drawn
 
-- What is drawn (staff positions, stems, flags, accidentals, rest rows, the clef and its
-  label, key-signature positions): Python, `src/tabapp/notation.py` (`build_notation` and
-  its helpers `_stems`, `_accidentals`, `_measure_views`, `clef_view`, `key_positions`),
-  tested in `tests/app/test_notation.py`. Where heads, rests and tie continuations land in
-  the columns, and the extra columns: `_columns` and `_signature_marks` in
-  `src/tabapp/viewmodel.py`, tested in `tests/app/test_viewmodel.py`.
-- Pixels: `src/tabapp/web/notationview.js`. Constants at the top (`STEP`, `STEM`,
+- What is drawn (staff positions, stems and where they end, flags, dot and tie sides,
+  accidentals, rest rows, the clef, its label and small 8, key-signature positions):
+  Python, `src/tabapp/notation.py` (`build_notation` and its helpers `_stems`,
+  `_accidentals`, `_measure_views`, `clef_view`, `key_positions`), tested in
+  `tests/app/test_notation.py`. Where heads, rests and tie continuations land in the
+  columns, the extra columns and their order, signatures per column: `notation_layout` and
+  `_mark_signatures` in the same file, tested in `tests/app/test_viewmodel.py`. Both run
+  once per document and part; the view only joins the result (keep it that way: a test
+  bounds the view's cost on a 300-bar piece).
+- Pixels: `src/tabapp/web/notationview.js`. Constants at the top (`STEP`,
   `HEAD_RX`, `CLEF_WIDTH`, ...); glyph sizes and offsets in `CLEF_GLYPH`,
   `ACCIDENTAL_GLYPH`, `REST_GLYPH` (tuned on Segoe UI Symbol); one head in `drawHead`;
   rests in `drawRests`; the staff, bar lines and the joining line in `drawStaff`. The room
@@ -294,14 +297,14 @@ Use the bridge only for what needs the desktop: native dialogs, file paths, laun
 
 1. Reading: if it needs something from the file (for beams, `<beam>`), add a field to
    `WrittenNote` (or `WrittenRest`/`WrittenMeasure`) in `src/tabsolver/musicxml.py` and
-   fill it in `read_notation`; test in `tests/test_musicxml_notation.py`.
+   fill it in `_notation_of`; test in `tests/test_musicxml_notation.py`.
 2. Decision: compute what is drawn in `src/tabapp/notation.py` (for beams: which heads
    form a group and the beam's slope; the stems of a beamed group then end on the beam, so
    `_stems` changes too) and add the key to the head dicts; test in
    `tests/app/test_notation.py`.
-3. View: pass the key through `_NOTE_NOTATION_KEYS`/`_TIED_KEYS` (or a new moment key) in
-   `src/tabapp/viewmodel.py`; document it in [API.md](API.md) (`tests/test_docs.py` fails
-   until you do).
+3. View: add the key to `NOTE_KEYS`/`TIED_KEYS`/`REST_KEYS` in `src/tabapp/notation.py`
+   (or a new column key in `_empty_extras` and `build_score_view`); document it in
+   [API.md](API.md) (`tests/test_docs.py` fails until you do).
 4. Drawing: `src/tabapp/web/notationview.js` (`drawHead`/`flag` for beams), and extra
    room in `inkExtent` if it reaches further from the staff. Styles in `style.css`.
 5. Remove the item from [OPEN-ITEMS.md](OPEN-ITEMS.md) and check by hand.

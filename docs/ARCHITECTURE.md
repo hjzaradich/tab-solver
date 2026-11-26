@@ -46,7 +46,7 @@ Tab Solver is two Python packages and one web page:
 | `src/tabsolver/shapes.py` | `Placement`, `Shape`, `shapes_for` (every valid fingering of one moment, eight rules) and `why_unplayable`. |
 | `src/tabsolver/cost.py` | `Weights`, `shape_cost`, `move_cost`, `shift_cost`. |
 | `src/tabsolver/solver.py` | `solve()`: segments, forward/backward shortest path, `Flag`, `Alternative`, `Solution`. See [SOLVER.md](SOLVER.md). |
-| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
+| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `read_part` (one walk for both readings), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
 | `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
 | `src/tabsolver/cli.py` | The `tab-solver` command. `main()` returns 0, or 2 on a user error. |
 
@@ -132,18 +132,21 @@ Unpin is the same path through `POST /api/unpin` → `Session.unpin`.
 
 ### How a written note reaches the sheet music
 
-When a piece opens (or the part changes), `Session._load_music` (or `set_instrument`) calls
-`_read_notation`: `read_notation` (`src/tabsolver/musicxml.py`) walks the part with the same
-timing walk as `read_score` and returns each `<note>` as written (`WrittenNote`: step, alter,
-octave, note value, voice, stem, printed accidental, ties) with the id of the `Note` it
-belongs to; `build_notation` (`src/tabapp/notation.py`) decides everything drawable (staff
-position on the clef, head, stem and chord stem span, flags, dots, the accidental to show,
-rest rows, key and time per measure) and the result is kept in `_Loaded.notation` (a failure
-is logged and leaves `None`; the tab never depends on it). Octave and instrument changes
-keep it: it shows the file as written. `build_score_view` (`src/tabapp/viewmodel.py`) puts
-each note's head on its `notes[].notation`, adds rests and tie continuations to the column
-at their onset (or to a new `extra: true` column where no note starts), marks signatures
-on the first column of each measure and renumbers the columns. On the page, `renderTab`
+When a piece opens (or the part changes), `Session._read` walks the part once with
+`read_part` (`src/tabsolver/musicxml.py`); the same `PartReading` gives the `Score` and, in
+`_read_notation`, the part as written (`WrittenNote`: step, alter, octave, note value,
+voice, stem, printed accidental, ties, the bar it was read in) with the id of the `Note`
+each belongs to. `build_notation` (`src/tabapp/notation.py`) decides everything drawable
+(staff position on the clef, head, stem, where it ends and chord stem span, flags, dots and
+their side, the accidental to show, tie side, rest rows, key and time per measure), and
+`notation_layout` lays it onto the score's moments: rests and tie continuations join the
+column at their onset (or a new `extra: true` column where no note starts), signatures go
+on the first column of each bar, and the columns get their final order. That layout is
+kept in `_Loaded.notation` (a failure is logged and leaves `None`; the tab never depends on
+it). Octave and instrument changes keep it: it shows the file as written. On every view,
+`build_score_view` (`src/tabapp/viewmodel.py`) only joins the layout with the placements
+and numbers the columns (if that fails, the session logs it once and shows the tab
+alone). On the page, `renderTab`
 (`tabview.js`) keeps the extra columns only when `display.show_notation` is on, lays out
 the shared columns (wider for accidentals and dots), and `drawNotation`
 (`notationview.js`) draws each head at its column's x, so it sits exactly above its fret

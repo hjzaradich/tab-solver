@@ -195,27 +195,28 @@ def test_mixed_chord_places_the_playable_notes_and_marks_the_moment():
 
 # --- the sheet music (notation) ---
 
-def study_view(**kw):
+def layout_for(score, path):
     from tabsolver.musicxml import read_notation
 
-    from tabapp.notation import build_notation
+    from tabapp.notation import build_notation, notation_layout
 
+    return notation_layout(score, build_notation(read_notation(path)))
+
+
+def study_view(**kw):
     score = read_score(STUDY, default_octave_shift=-1)
     solution = solve(score, G)
     return build_score_view(score, solution, G, kw.get("pins", {}),
-                            notation=build_notation(read_notation(STUDY))), score
+                            notation=layout_for(score, STUDY)), score
 
 
 def file_view(tmp_path, measures, attrs="<divisions>1</divisions>"):
     from helpers import xml_score
-    from tabsolver.musicxml import read_notation
-
-    from tabapp.notation import build_notation
 
     p = tmp_path / "v.musicxml"
     p.write_text(xml_score(measures, attrs), encoding="utf-8")
     score = read_score(p, default_octave_shift=-1)
-    return build_score_view(score, solve(score, G), G, {}, notation=build_notation(read_notation(p)))
+    return build_score_view(score, solve(score, G), G, {}, notation=layout_for(score, p))
 
 
 def test_without_notation_the_new_keys_are_empty():
@@ -231,7 +232,7 @@ def test_without_notation_the_new_keys_are_empty():
 def test_study_with_notation_inserts_extra_moments():
     v, score = study_view()
     assert v["notation"]["clef"] == {"sign": "G", "line": 2, "octave_change": 0, "assumed": False,
-                                     "label": "Treble clef"}
+                                     "label": "Treble clef", "ottava": 0}
     assert v["notation"]["key_positions"] == {"sharps": [8, 5, 9, 6, 3, 7, 4],
                                               "flats": [4, 7, 3, 6, 2, 5, 1]}
     moments = v["moments"]
@@ -241,11 +242,13 @@ def test_study_with_notation_inserts_extra_moments():
         (8.0, True), (9.0, False), (9.0, False), (10.0, True), (12.0, False), (14.0, False)]
     tie = moments[6]
     assert (tie["measure"], tie["beat"], tie["notes"], tie["flag"], tie["flag_titles"]) == ("3", "1", [], None, [])
-    assert tie["tied"] == [{"position": 5, "head": "filled", "stem": "down", "stem_span": 0, "flags": 0,
-                            "dots": 0, "tie_out": False}]
-    assert moments[9]["rests"] == [{"kind": "half", "dots": 0, "row": "middle", "whole_measure": False}]
+    assert tie["tied"] == [{"position": 5, "head": "filled", "stem": "down", "stem_span": 0, "stem_to": -2,
+                            "flags": 0, "dots": 0, "dot_shift": 0, "tie_out": False, "tie_side": "over"}]
+    assert moments[9]["rests"] == [{"kind": "half", "dots": 0, "row": "middle", "whole_measure": False,
+                                    "centered": False}]
     # Bar 4's half rest shares its column with the low F.
-    assert moments[10]["rests"] == [{"kind": "half", "dots": 0, "row": "upper", "whole_measure": False}]
+    assert moments[10]["rests"] == [{"kind": "half", "dots": 0, "row": "upper", "whole_measure": False,
+                                     "centered": False}]
     # The flags point at the moments in the new list.
     held = v["flags"][0]
     assert held["reason"] == "held_note" and held["moment"] == 11
@@ -260,10 +263,10 @@ def test_study_note_notation():
     v, _ = study_view()
     first = v["moments"][0]["notes"]
     assert [n["notation"] for n in first] == [
-        {"position": 7, "head": "filled", "stem": "up", "stem_span": 0, "flags": 0, "dots": 0,
-         "accidental": None, "tie_out": False, "grace": False},
-        {"position": -6, "head": "whole", "stem": None, "stem_span": None, "flags": 0, "dots": 0,
-         "accidental": None, "tie_out": False, "grace": False}]
+        {"position": 7, "head": "filled", "stem": "up", "stem_span": 0, "stem_to": 14, "flags": 0,
+         "dots": 0, "dot_shift": 0, "accidental": None, "tie_out": False, "tie_side": "under", "grace": False},
+        {"position": -6, "head": "whole", "stem": None, "stem_span": None, "stem_to": None, "flags": 0,
+         "dots": 0, "dot_shift": 1, "accidental": None, "tie_out": False, "tie_side": "under", "grace": False}]
     tied_start = v["moments"][5]["notes"][0]
     assert (tied_start["id"], tied_start["notation"]["tie_out"], tied_start["notation"]["head"]) == (10, True, "half")
     grace = v["moments"][7]["notes"][0]
@@ -296,7 +299,8 @@ def test_rest_only_onset_gets_an_extra_moment(tmp_path):
     v = file_view(tmp_path, [n("E", 5) + r(1) + n("G", 5, 2)])
     assert [(m["onset"], m["extra"], m["beat"]) for m in v["moments"]] == [
         (0.0, False, "1"), (1.0, True, "2"), (2.0, False, "3")]
-    assert v["moments"][1]["rests"] == [{"kind": "quarter", "dots": 0, "row": "middle", "whole_measure": False}]
+    assert v["moments"][1]["rests"] == [{"kind": "quarter", "dots": 0, "row": "middle", "whole_measure": False,
+                                         "centered": False}]
 
 
 def test_empty_bar_gets_its_whole_measure_rest(tmp_path):
@@ -305,7 +309,8 @@ def test_empty_bar_gets_its_whole_measure_rest(tmp_path):
     attrs = "<divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time>"
     v = file_view(tmp_path, [n("E", 5, 4), r(4), n("G", 5, 4)], attrs)
     assert [(m["measure"], m["extra"]) for m in v["moments"]] == [("1", False), ("2", True), ("3", False)]
-    assert v["moments"][1]["rests"] == [{"kind": "whole", "dots": 0, "row": "middle", "whole_measure": True}]
+    assert v["moments"][1]["rests"] == [{"kind": "whole", "dots": 0, "row": "middle", "whole_measure": True,
+                                         "centered": True}]
     assert v["moments"][1]["key_change"] is False and v["moments"][0]["time"] == [4, 4]
 
 
@@ -325,3 +330,69 @@ def test_extra_moment_before_or_after_grace_moments(tmp_path):
 def test_notation_view_is_json_serialisable():
     v, _ = study_view(pins={0: (2, 5)})
     assert json.loads(json.dumps(v)) == v
+
+
+
+def test_signatures_of_a_bar_without_columns_move_to_the_next_column(tmp_path):
+    from helpers import xml_note as n
+
+    # Bar 2 is empty (no notes, no rests) and changes key and time: the first column of bar 3
+    # shows both.
+    change = "<attributes><key><fifths>1</fifths></key><time><beats>3</beats><beat-type>4</beat-type></time></attributes>"
+    v = file_view(tmp_path, [n("E", 5, 4), change, n("E", 5, 3)])
+    assert [(m["measure"], m["key"], m["key_change"], m["time"]) for m in v["moments"]] == [
+        ("1", 0, True, None), ("3", 1, True, [3, 4])]
+
+
+def test_signatures_of_a_bar_with_only_a_hidden_rest_move_on(tmp_path):
+    from helpers import xml_note as n
+
+    hidden = '<note print-object="no"><rest/><duration>4</duration><voice>1</voice></note>'
+    change = "<attributes><time><beats>2</beats><beat-type>4</beat-type></time></attributes>"
+    v = file_view(tmp_path, [n("E", 5, 4), change + hidden, n("E", 5, 2)])
+    assert [(m["measure"], m["time"]) for m in v["moments"]] == [("1", None), ("3", [2, 4])]
+
+
+def test_two_grace_notes_get_a_column_and_a_stem_each(tmp_path):
+    from helpers import xml_note as n
+
+    v = file_view(tmp_path, [n("C", 5, 2) + n("D", 5, grace=True) + n("E", 5, grace=True) + n("F", 5, 2)])
+    heads = [(m["notes"][0]["notation"]["position"], m["notes"][0]["notation"]["stem_span"],
+              m["notes"][0]["notation"]["flags"]) for m in v["moments"]]
+    assert heads == [(5, 0, 0), (6, 0, 1), (7, 0, 1), (8, 0, 0)]
+
+
+def long_piece(bars):
+    from helpers import xml_note as n, xml_rest as r
+
+    body = "".join(n(s, 5, 1, type_="eighth") for s in "CDEFGA") + r(4, type_="half")
+    attrs = "<divisions>2</divisions><time><beats>5</beats><beat-type>4</beat-type></time>"
+    return [body] * bars, attrs
+
+
+def test_the_sheet_music_adds_little_to_the_view_of_a_long_piece(tmp_path):
+    import time
+
+    from helpers import xml_score
+
+    measures, attrs = long_piece(300)
+    p = tmp_path / "long.musicxml"
+    p.write_text(xml_score(measures, attrs), encoding="utf-8")
+    score = read_score(p, default_octave_shift=-1)
+    solution = solve(score, G)
+    start = time.perf_counter()
+    layout = layout_for(score, p)
+    prepare = time.perf_counter() - start
+
+    def best(notation):
+        times = []
+        for _ in range(3):
+            start = time.perf_counter()
+            build_score_view(score, solution, G, {}, notation=notation)
+            times.append(time.perf_counter() - start)
+        return min(times)
+
+    plain, with_notation = best(None), best(layout)
+    # Generous bounds so a busy machine does not fail it: the brief's target is 1.5x.
+    assert with_notation < 2.5 * plain + 0.05, (plain, with_notation)
+    assert with_notation < 2.0 and prepare < 2.0, (with_notation, prepare)

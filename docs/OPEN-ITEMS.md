@@ -66,6 +66,7 @@ why it matters. Remove a line when it is done.
 - **Key changes do not cancel the old key** — a change to fewer sharps or flats draws only the new signature, without naturals; a change to C major draws nothing at the change.
 - **Ties are short arcs** — a tie is drawn as an arc out of one head and into the next, not as one curve between them (they may be far apart or on different lines).
 - **Tuplets are drawn with their written value but no bracket or number.**
+- **Printed accidentals are trusted for the whole part** as soon as one `<accidental>` element exists (decision N11); deciding per measure would handle files that mark only courtesy accidentals.
 - **The sheet music is not printed or exported** — the text export and MusicXML export are unchanged; there is no picture or PDF of the page.
 - **Glyph positions are tuned for Segoe UI Symbol** — on a machine without it (not Windows) the clef falls back to a letter and the other music fonts in the list may sit a little off.
 

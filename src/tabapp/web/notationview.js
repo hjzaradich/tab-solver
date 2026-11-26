@@ -1,9 +1,10 @@
 // notationview.js — draws the sheet-music staff above one system of tab. Pure drawing:
 // input is SVG groups, the columns' x positions (shared with the tab, so every note
 // sits exactly above its fret number) and the view; output is SVG nodes. Every musical
-// decision (staff position, stem direction, flags, accidentals, rest rows, key and time
-// signatures, the clef) comes from Python (src/tabapp/notation.py via the view); this
-// module only works out pixels.
+// decision (staff position, stem direction and where the stem ends, flags, which side a
+// dot or a tie goes, accidentals, rest rows and which rests are centred in their bar,
+// key and time signatures, the clef and its small 8) comes from Python
+// (src/tabapp/notation.py via the view); this module only works out pixels.
 //
 // Vertical unit: a staff position is half a staff space (STEP px); position 0 is the
 // bottom line, 8 the top line. y(position) = staffBottom - position * STEP.
@@ -19,7 +20,6 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 // Geometry, in CSS pixels.
 const STEP = 5;                 // one staff position (half a space; lines are 10 px apart)
 const STAFF_HEIGHT = 8 * STEP;  // bottom line to top line
-const STEM = 35;                // stem length from the head
 const HEAD_RX = 6.2;            // filled and half noteheads
 const WHOLE_RX = 7.6;
 const HEAD_RY = 4.6;
@@ -97,7 +97,7 @@ export function leadExtra(firstMoment) {
 /** Smallest width of a measure's only column when that measure is a whole-bar rest. */
 export function minMeasureWidth(moments) {
   const restOnly = moments.every((m) => m.notes.length === 0 && m.tied.length === 0)
-    && moments.some((m) => m.rests.some((r) => r.whole_measure));
+    && moments.some((m) => m.rests.some((r) => r.centered));
   return restOnly ? MIN_REST_MEASURE : 0;
 }
 
@@ -115,16 +115,6 @@ export function timeWidth(time) {
 /** Room for the clef and the key signature at the start of a system. */
 export function prefixWidth(key) {
   return CLEF_WIDTH + keyWidth(key) + 4;
-}
-
-/** Top of a head's stem (y offset from the head, negative = up), or null without a stem. */
-function stemReach(h) {
-  if (!h.stem || h.stem_span === null) return null;
-  const scale = h.grace ? GRACE_SCALE : 1;
-  const length = STEM * scale + h.stem_span * STEP;
-  // A stem reaches at least the middle line, as in printed music.
-  if (h.stem === "up") return Math.max(length, (4 - h.position) * STEP);
-  return Math.max(length, (h.position - 4) * STEP);
 }
 
 /**
@@ -145,10 +135,9 @@ export function inkExtent(moments) {
     const y = h.position * STEP;           // up from the bottom line
     top = Math.max(top, y + HEAD_RY + 1);
     bottom = Math.min(bottom, y - HEAD_RY - 1);
-    const reach = stemReach(h);
-    if (reach !== null) {
-      if (h.stem === "up") top = Math.max(top, y + reach + 2);
-      else bottom = Math.min(bottom, y - reach - 2);
+    if (h.stem_to !== null) {
+      top = Math.max(top, h.stem_to * STEP + 2);
+      bottom = Math.min(bottom, h.stem_to * STEP - 2);
     }
     if (h.accidental) top = Math.max(top, y + 13);
     if (h.position <= -2) ledgerBelow = Math.max(ledgerBelow, Math.floor(-h.position / 2) * 2 * STEP);
@@ -250,9 +239,10 @@ function drawClef(group, g, y, clef) {
   }
   const clefGroup = svg("g", {}, "nv-clef-group");
   clefGroup.append(titled(mark, clef.label));
-  if (clef.sign === "G" && clef.octave_change === -1) {
-    // The small 8 under the clef's tail: the music sounds an octave lower than written.
-    clefGroup.append(glyph("8", { x: x + 17, y: line + 34, "text-anchor": "middle" }, `nv-clef-eight${assumed}`));
+  if (clef.ottava !== 0) {
+    // A small 8 under (sounds an octave lower) or over (higher) the clef, as Python says.
+    const eightY = clef.ottava < 0 ? y(-3) + 10 : y(11) - 2;
+    clefGroup.append(glyph("8", { x: x + 17, y: eightY, "text-anchor": "middle" }, `nv-clef-eight${assumed}`));
   }
   group.append(clefGroup);
 }
@@ -292,7 +282,7 @@ function accidentalGlyph(kind, x, cy, scale, anchor = "end") {
 function drawRests(group, col, g, y) {
   for (const rest of col.moment.rests) {
     let x = col.x;
-    if (rest.whole_measure) {
+    if (rest.centered) {
       const measure = g.measures.find((m) => m.moments.includes(col.moment));
       if (measure) x = (measure.contentX0 + measure.x1) / 2;
     }
@@ -362,23 +352,21 @@ function drawHead(layers, x, h, y, real) {
   const ink = svg("g", {}, "nv-ink-group");
   ink.append(headShape(h.head, x, cy, rx, ry));
 
-  const reach = stemReach(h);
-  if (reach !== null) {
+  if (h.stem_to !== null) {
+    // Python says where the stem ends (past a chord's other heads, at least the middle line).
     const up = h.stem === "up";
     const sx = up ? x + rx - 0.7 * scale : x - rx + 0.7 * scale;
-    const tip = up ? cy - reach : cy + reach;
+    const tip = y(h.stem_to);
     ink.append(svg("line", { x1: sx, y1: up ? cy - 1 : cy + 1, x2: sx, y2: tip }, "nv-stem"));
     for (let i = 0; i < h.flags; i += 1) ink.append(flag(sx, tip, i, up, scale));
   }
   for (let i = 0; i < h.dots; i += 1) {
-    // A dot always sits in a space: a head on a line puts it in the space above.
-    const dy = h.position % 2 === 0 ? -STEP : 0;
-    ink.append(svg("circle", { cx: x + rx + DOT_GAP + i * 5, cy: cy + dy, r: 1.7 }, "nv-ink"));
+    ink.append(svg("circle", { cx: x + rx + DOT_GAP + i * 5, cy: y(h.position + h.dot_shift), r: 1.7 }, "nv-ink"));
   }
   if (h.accidental) {
     ink.append(accidentalGlyph(h.accidental, x - rx - ACCIDENTAL_GAP * scale, cy, scale));
   }
-  const below = h.stem === "up" || (h.stem === null && h.position < 4);
+  const below = h.tie_side === "under";
   if (h.tie_out) ink.append(tieArc(x + rx + 1.5, x + rx + 1.5 + TIE_LENGTH, cy, below));
   if (real === null) {
     ink.append(tieArc(x - rx - 1.5 - TIE_LENGTH, x - rx - 1.5, cy, below));
