@@ -141,7 +141,8 @@ To release a new version: change `__version__` in `src/tabapp/__init__.py` and `
   point into `tmp_path`, and no test can open a real window. Tests never write outside
   `tmp_path`.
 - Scans are tested with `tests/app/fake_audiveris.py` (behaviour chosen by the input file
-  name: `fail`, `empty`, `slow`, `two`), passed as `Session(scan_command=...)`.
+  name: `fail`, `empty`, `slow`, `two`, `preview` for the salvage run, `nostaff`), passed
+  as `Session(scan_command=..., scan_export_command=...)`.
 - The solver's grouped passes are checked against a plain all-pairs search in
   `tests/test_solver_oracle.py`; `tests/test_solver_speed.py` is a speed guard (4 s).
 - The page has no JavaScript test runner. `tests/app/test_web_assets.py` checks the files
@@ -279,6 +280,8 @@ The engine is a command line that turns a page into MusicXML files in a folder.
    `*.mxl/*.musicxml/*.xml` below `out_dir`, applies the time limit and kills the process
    tree. Adapt `progress_message` (it reads Audiveris "StepMonitoring" lines) or return
    `None` to keep the text.
+   The salvage run in `transcribe` is Audiveris-specific (it reads Audiveris' log and its
+   `.omr` book); another engine simply never triggers it.
 2. `src/tabapp/session.py`: `Session(scan_command=...)` already accepts the command builder.
    Choosing the engine means changing `_start_scan` (which calls `find_audiveris`) and the
    `scanner` part of `view()` (`AUDIVERIS_URL`, `_NO_SCANNER`), plus `Settings` if the

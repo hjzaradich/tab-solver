@@ -7,7 +7,7 @@ why it matters. Remove a line when it is done.
 ## Top of the list
 
 1. **Native Open/Save/Choose dialogs not yet clicked by a person** — `Bridge.open_dialog`, `save_dialog`, `choose_scanner` (`src/tabapp/desktop.py`) — only fake windows were tested. Click through all three in the built exe.
-2. **Scans of real printed pages not yet tried** — only one synthetic single-staff page has been scanned (`tests/fixtures/scan_page.png`). Scan a few real PDFs and photos; time a full page.
+2. **Few real printed pages tried** — besides the synthetic page (`tests/fixtures/scan_page.png`), one phone photo was scanned on 2026-11-25: it opens (after the salvage and no-movement fixes) but its notes are wrong, because the photo was small and the page curved. Scan a few real PDFs and flatbed scans; time a full page.
 3. **Weights are untuned first guesses** — `Weights` in `src/tabsolver/cost.py` — tab quality on real pieces depends on them; tune on a set of real pieces (see [SOLVER.md](SOLVER.md#8-tuning-weights)) and keep that set as regression tests.
 
 ## Solver (`src/tabsolver/`)
@@ -29,6 +29,7 @@ why it matters. Remove a line when it is done.
 
 - **A project or saved setting with out-of-limit values is refused with a misleading message** — `InstrumentConfig.check` (`src/tabapp/instrument_config.py`) via `load_project` (`src/tabapp/project.py`) — a `.tabproj` with more than 36 frets, a reach above 12 or more than 12 strings now fails as "not a Tab Solver project file."; such a `settings.json` silently falls back to the default guitar. No released version wrote such files, but the message should name the real limit.
 - **Scanner output takes the session lock for every line** — the `on_output` closure in `Session._start_scan` — during a long command the reader thread waits, and Audiveris can stall on a full pipe until the command ends (no deadlock). Take the lock only for lines that change the progress text.
+- **Small pictures are scanned as they are** — `src/tabapp/scan.py` — upscaling a small photo 2× before scanning was tried by hand: clef, key and time were then recognised on most staves, but pitches were still unreliable. Doing it in the app would need an image library.
 - **No button to return to automatic scanner detection** — once a location is chosen in **Scanner…**, `Session.set_audiveris_path("")` exists but nothing on the page calls it; the player must delete `settings.json` or choose the right file.
 - **Stale `%TEMP%\tabsolver-*` folders after a crash** — `Session.close()` removes the work folder, but a killed process leaves it; sweep old ones at start-up.
 - **`project.save_project` is used only by tests** — `src/tabapp/project.py`; the app writes projects through `project_bytes`. Remove it or use it.
@@ -71,6 +72,7 @@ why it matters. Remove a line when it is done.
 - **Regex gaps in the page asset tests** — `tests/app/test_web_assets.py` checks HTML and JS with regular expressions (attribute order, one tag per match); a reformatted file can slip past or fail them without a real change.
 - **Possible flake**: `test_stalled_client_times_out_and_does_not_block_others` (`tests/app/test_server.py`) relies on `threading.active_count`; the close-versus-start scan race tests are not deterministic; two parallel scan requests are untested.
 - **Two scan tests switch off the test safety nets** — `tests/app/test_scan.py` and `tests/app/test_session_scan.py` call `monkeypatch.undo()`, which also undoes the autouse fixtures (`TABSOLVER_HOME`, temp folder, no-window and no-message-box guards) for the rest of that test. Nothing writes to the real data folder today, but undo only the one patch instead.
+- **No automated test with a real multi-image JPEG** — the salvage run is tested only with the fake engine's `preview` mode (`tests/app/fake_audiveris.py`); the owner's photo is not in the repo.
 - **Skipped on Windows**: the symlink case of `test_static_file_must_resolve_inside_web_dir`.
 - **Missing tests**: preset reach values and the top-fret boundary of `positions`; `Score.of` sorting and two grace notes at one onset; capo in `shape_cost`, unison de-duplication, `move_cost` partial overlap; `ascii_tab` with a unison, an over-long measure, a `!` line per block; `tab-solver` `--frets`/`--capo` overrides, unknown `--instrument`, malformed `--pin`; `setup_logging(debug=True)` and handler swap; `data_dir` `APPDATA`/home fallbacks; unnormalised custom tuning text, `build()` with an unknown preset; projects with an empty name or extreme pin values.
 - **Tidiness**: imports in the middle of `tests/test_shapes.py`; a comment between a decorator and its function in `tests/app/test_export.py`; the file-filter test hard-codes its count and a helper is defined after use in `tests/app/test_desktop.py`; `test_selftest_accepts_a_file_argument` (`tests/app/test_selftest.py`) passes a missing file, so it proves parsing but not opening.

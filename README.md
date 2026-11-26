@@ -134,6 +134,11 @@ Scanners make mistakes. Tab Solver does not edit notes: export **MusicXML**, fix
 a notation program such as MuseScore, and open the fixed file. Clean, straight, printed
 pages scan best; handwriting does not work.
 
+A phone photo works only when the page is flat, straight-on and fills the picture; a
+flatbed or phone scanning app at 300 dpi is much better. After a scan Tab Solver says when
+the picture was too small, when clefs could not be read, or when pages without music were
+skipped (see [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)).
+
 ## Saving your work
 
 **Export ▾** in the top bar:
@@ -240,15 +245,16 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 953 passed, 1 opt-in test deselected (about 53 s; 2026-11-25, after the final fix wave) |
+| Automated tests (`python -m pytest`) | 978 passed, 1 opt-in test deselected (about 68 s; 2026-11-25, after the scan fixes) |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 20 s) |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |
 | Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23.1 MB; rebuilt after the final fix wave) |
 | The page, walked through by hand in a browser | Done (sample, pins, capo, bass, export, narrow window, dark mode) |
 
 **Not yet tried by hand:** clicking the native Open, Save and "Choose location…" dialogs in
-the real window (only simulated in tests), and scanning real printed pages beyond the one
-synthetic page. Expect rough edges there, and see
+the real window (only simulated in tests). One phone photo of a printed page was tried on
+2026-11-25: it now opens, but with wrong notes, because the photo was small and the page
+curved. Expect rough edges there, and see
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) if something goes wrong.
 
 ## Known limitations

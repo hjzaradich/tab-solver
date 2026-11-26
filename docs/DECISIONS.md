@@ -100,6 +100,17 @@ packaging; the tests and the docs were reviewed separately. Every item and its t
 | F-H | 2026-11-25 | `document.revision` counts loaded documents; the page keys its scan preview on it. TIFF pages are `original_kind: "unsupported"` and the panel says so. | Two scans with one file name showed the first picture; WebView2 cannot draw TIFF. | Low. |
 | F-P8 | 2026-11-25 | The scanner file filter stays `Programs (*.exe)` (see P2-R8). | pywebview rejects the plan's filter string. | None. |
 
+## Scan fixes after the first phone photo (2026-11-25)
+
+A phone photo of a printed page gave "The scanner did not find any music in this file."
+Each cause was confirmed by running Audiveris 5.11 by hand.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| S1 | 2026-11-25 | Audiveris runs with `-constant org.audiveris.omr.sheet.ProcessingSwitches.indentations=false` (`NO_MOVEMENT_SPLIT` in `src/tabapp/scan.py`), so an indented system no longer starts a new movement. | Audiveris exported every movement of a page to the same file name; only the last survived (5 of 15 bars of the photo). | Low: one option. |
+| S2 | 2026-11-25 | Salvage run: when the first run writes no music but its log names valid and invalid sheets and it saved `<stem>.omr`, `transcribe` runs `Audiveris -batch -export -sheets <valid> -- <stem>.omr` and the player is told how many pages were skipped. If that also fails, the first run's error is shown. | One sheet without staves (a JPEG's hidden preview picture, a PDF title page) aborts the whole book, though the good sheets were already transcribed and saved. | Low: `transcribe` falls back to `run_scan`. |
+| S3 | 2026-11-25 | Quality notices come from the scanner's log (`read_scan_output`): staff lines under 16 pixels apart, staves without a recognised clef, skipped pages. The error text drops Java stack traces and repeats, keeps 8 lines, and adds a sentence when no staff lines were found. | A small or curved photo gave wrong pitches silently; the player could not tell a bad picture from a bad program. | Wording; the thresholds are first guesses. |
+
 ## Known simplifications (accepted for v1)
 
 Details in [SOLVER.md](SOLVER.md#7-known-simplifications).

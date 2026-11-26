@@ -70,10 +70,31 @@ section) when the cause is unclear.
 
 - **Cause:** Audiveris could not recognise staves: a photo at an angle or in poor light,
   low resolution, handwriting, very small print, or a page that is not music. The lines
-  under the message are Audiveris' own last output lines and may name the problem.
+  under the message are Audiveris' own last output lines (without Java stack traces) and may
+  name the problem. "It could not find staff lines: the picture may be too small, blurred or
+  tilted." means Audiveris found no staff at all.
 - **Fix:** scan at 300 dpi, black and white or greyscale, straight and flat; crop to the
   music; try one page at a time. If Audiveris itself works but recognises nothing, so will
   Tab Solver. You can open the page in Audiveris directly to see what it makes of it.
+- A file with several pages or pictures where only some have no music (a title page, a
+  page of text, the small preview picture some phones hide inside a JPEG) is not refused:
+  those pages are skipped ("1 page had no readable music and was skipped.").
+
+### A scan of a phone photo gives wrong or missing notes
+
+A phone photo is usually smaller and less flat than a scan. After the scan Tab Solver says
+what it noticed in Audiveris' log:
+
+- **"This picture is small: its staff lines are about N pixels apart…"** Audiveris works best
+  with about 20 pixels between staff lines; below 16 it misreads clefs, keys and pitches.
+- **"The scanner could not read the clef on N staves…"** Without a clef every pitch on that
+  staff can be wrong (usually because the picture is small, blurred or curved at the left).
+- **"N pages had no readable music and were skipped."** Those pages or hidden pictures had
+  no staves; the rest was read.
+
+**Fix:** lay the page flat and photograph it straight on, filling the frame, in good even
+light; better, use a phone scanning app or a flatbed scanner at 300 dpi. A PDF or MusicXML
+of the piece (from the publisher, MuseScore or IMSLP) is better than any photo.
 
 ### A scan takes very long or never ends
 
