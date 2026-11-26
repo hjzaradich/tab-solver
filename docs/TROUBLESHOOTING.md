@@ -106,8 +106,26 @@ of the piece (from the publisher, MuseScore or IMSLP) is better than any photo.
 
 ### Scan results look wrong
 
-Scanners make mistakes (wrong rhythms, missed accidentals). Use **Show scan** to compare.
+Scanners make mistakes (wrong rhythms, missed accidentals). Use **Show scan** to compare,
+and switch on **Show sheet music**: the staff above the tab is redrawn from what the
+scanner read, so a misread note, rhythm or accidental shows up next to the printed page.
 Export MusicXML, fix it in a notation program such as MuseScore, and open the fixed file.
+
+### The sheet music has no clef or key signature, or the wrong one
+
+The staff shows the file as written. A grey treble clef (its tooltip says "No clef in the
+file; treble clef assumed") means the file has no clef: in a scan, the scanner did not
+recognise it (a notice after the scan says so too). A missing or wrong key signature, or
+missing time signature, likewise means the scanner did not read it; the notes are then often
+spelled or placed wrongly too. Scan a sharper, larger picture, or fix the MusicXML in a
+notation program. Clef changes after the first clef are not drawn (the first clef is used
+for the whole piece).
+
+### The sheet music does not appear
+
+**Show sheet music** is on but only the tab is drawn: the printed form of the part could not
+be read (the tab does not need it). The log (`%APPDATA%\TabSolver\logs\app.log`) has a line
+"the sheet music of part N could not be read" with the details.
 
 ### Trying a real scan by hand
 

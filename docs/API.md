@@ -67,7 +67,7 @@ X-App-Token: $T
 
 200 {"app": {"version": "0.1.0"}, "document": null, "instrument": {...}, "presets": [...],
      "score": null, "pins": {}, "notices": [], "scan": {"state": "idle", "message": "", "file": ""},
-     "scanner": {...}}
+     "scanner": {...}, "display": {"show_notation": false}}
 ```
 
 ### GET /api/scan
@@ -197,6 +197,25 @@ POST /api/clear-pins
 200 <view>
 ```
 
+### POST /api/display
+
+Changes how the piece is shown. The body is exactly `{"show_notation": true}` or
+`{"show_notation": false}`: show or hide the sheet music above the tab. The value must be a
+JSON `true`/`false` and no other key may be present; anything else is refused with
+`That display setting is not valid.` Works with or without an open piece; nothing is
+re-read or re-solved. The choice is saved in `settings.json` and comes back as
+`display.show_notation` in every view.
+
+```
+POST /api/display
+{"show_notation": true}
+200 <view>        (display == {"show_notation": true})
+
+POST /api/display
+{"show_notation": "yes"}
+400 {"error": "That display setting is not valid."}
+```
+
 ### GET /api/export
 
 Downloads the open piece. `format` is one of `EXPORT_FORMATS` in `src/tabapp/session.py`:
@@ -263,6 +282,8 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `notices` | list of strings | One-time messages (e.g. `Removed 1 pin that no longer fits.`; after a scan: several movements, skipped pages, a small picture, staves without a clef). Returned once, then cleared |
 | `scan` | object | State of the background scan |
 | `scanner` | object | Where Audiveris is |
+| `display` | object | How the piece is shown (the player's choice, saved in `settings.json`) |
+| `display.show_notation` | bool | Draw the sheet music above the tab (the **Show sheet music** switch). Default `false` |
 
 ### document
 
@@ -316,18 +337,64 @@ From `preset_list()` in `src/tabapp/instrument_config.py`, in `PRESETS` order.
 | `score.flags` | list | Problems, in piece order (within one moment, "cannot be played" before close calls) |
 | `score.stats` | object | Counts for the status bar and the Problems panel |
 | `score.hints` | list of strings | Advice for the whole piece. Today only `RANGE_HINT` ("Most notes are outside this instrument's range...") when more than half the notes are flagged out of range |
+| `score.notation` | object or null | The sheet music's whole-piece data (`build_notation` in `src/tabapp/notation.py`); `null` when the part as printed could not be read (the tab still works). Always sent, whether or not `display.show_notation` is on |
+
+#### score.notation
+
+The sheet music shows the file **as written** (spelling, octave, clef), whatever the Octave
+and instrument settings. Staff positions count diatonic steps: 0 is the bottom line, 4 the
+middle line, 8 the top line; below 0 and above 8 need ledger lines.
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `score.notation.clef` | object | The clef drawn on every system: the first staff-1 clef of the part (later clef changes are not drawn) |
+| `score.notation.clef.sign` | string | `"G"`, `"F"` or `"C"` |
+| `score.notation.clef.line` | int | Staff line the clef sits on, 1 = bottom (treble 2, bass 4, alto 3, tenor 4) |
+| `score.notation.clef.octave_change` | int | `-1` for a treble clef with a small 8 below (guitar music), else usually 0 |
+| `score.notation.clef.assumed` | bool | True when the file has no usable clef (scans often lose it); a treble clef is drawn muted |
+| `score.notation.clef.label` | string | Words for the clef: `Treble clef`, `Treble clef, sounding an octave lower`, `Bass clef`, `Alto clef`, `Tenor clef`, …; when assumed `No clef in the file; treble clef assumed` (the clef's tooltip) |
+| `score.notation.key_positions` | object | Where a key signature's accidentals go on this clef |
+| `score.notation.key_positions.sharps` | list of int | Staff positions of the sharps in order F C G D A E B (treble: `[8, 5, 9, 6, 3, 7, 4]`) |
+| `score.notation.key_positions.flats` | list of int | Staff positions of the flats in order B E A D G C F (treble: `[4, 7, 3, 6, 2, 5, 1]`) |
 
 #### score.moments[]
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `score.moments[].index` | int | Position in the list (referenced by `score.flags[].moment`) |
-| `score.moments[].measure` | string | MusicXML measure number of the moment's first note |
+| `score.moments[].index` | int | Position in the list, 0, 1, 2, … (referenced by `score.flags[].moment`) |
+| `score.moments[].measure` | string | MusicXML measure number of the moment's first note (an extra moment: of its rest or tie) |
 | `score.moments[].beat` | string | Beat in the measure, 1-based: `"3"`, `"2.5"`, `"1.333"` (`format_beat`) |
 | `score.moments[].onset` | float | Quarter notes from the start of the piece |
 | `score.moments[].flag` | string or null | `"unplayable"` beats `"close_call"` beats `null`; colours the column |
 | `score.moments[].flag_titles` | list of strings | Distinct titles of this moment's flags, so the column can be described in words |
-| `score.moments[].notes` | list | The notes that **start** here, by id |
+| `score.moments[].notes` | list | The notes that **start** here, by id (empty for an extra moment) |
+| `score.moments[].extra` | bool | True for a column added for the sheet music where only a rest or a tie continuation begins: the tab draws nothing there, and with the sheet music off the page leaves it out. Always false when `score.notation` is null |
+| `score.moments[].key` | int | Key signature in force, in fifths (2 = two sharps, -3 = three flats; 0 before any `<key>`, and without notation) |
+| `score.moments[].key_change` | bool | True on the first moment of a measure whose key is printed there (the first measure, or a `<key>` in that measure) |
+| `score.moments[].time` | list or null | `[beats, beat_type]` on the first moment of a measure where a time signature appears, else `null` |
+| `score.moments[].rests` | list | Rests that begin here |
+| `score.moments[].tied` | list | Noteheads that only continue a tie and begin here (no new note, so no fret number) |
+
+Moments are in time order. Within one onset: an extra moment holding a rest first, then
+grace-note moments, then the main moment; an extra moment holding only tie continuations
+comes after the grace-note moments. Extra moments exist only where no (non-grace) note
+starts; elsewhere the rests and tie continuations join that note's moment.
+
+#### score.moments[].rests[] and score.moments[].tied[]
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `score.moments[].rests[].kind` | string | `"whole"`, `"half"`, `"quarter"`, `"eighth"`, `"16th"`, `"32nd"`, `"64th"` |
+| `score.moments[].rests[].dots` | int | Dots after the rest |
+| `score.moments[].rests[].row` | string | `"middle"` when its measure has one voice; with several, `"upper"` for the first voice and `"lower"` for the others |
+| `score.moments[].rests[].whole_measure` | bool | A whole-bar rest (`<rest measure="yes">`, or a rest as long as the bar alone in its voice): drawn as a whole rest centred in the bar |
+| `score.moments[].tied[].position` | int | Staff position |
+| `score.moments[].tied[].head` | string | `"whole"` (open, no stem), `"half"` (open) or `"filled"` |
+| `score.moments[].tied[].stem` | string or null | `"up"`, `"down"`, or `null` (whole notes) |
+| `score.moments[].tied[].stem_span` | int or null | See `notation.stem_span` below |
+| `score.moments[].tied[].flags` | int | Flags on the stem (eighth 1 … 64th 4) |
+| `score.moments[].tied[].dots` | int | Dots |
+| `score.moments[].tied[].tie_out` | bool | Another tie leaves this head too |
 
 #### score.moments[].notes[]
 
@@ -343,6 +410,21 @@ From `preset_list()` in `src/tabapp/instrument_config.py`, in `PRESETS` order.
 | `score.moments[].notes[].finger` | int or null | 0 open, 1 index ... 4 little finger |
 | `score.moments[].notes[].pinned` | bool | The player pinned this note |
 | `score.moments[].notes[].alternatives` | list | Every spot the note could take; empty for unplaced notes. A pinned note lists only its pin |
+| `score.moments[].notes[].notation` | object or null | Its notehead in the sheet music, from the written element that starts the note (the first of its tie chain); `null` without notation |
+
+#### score.moments[].notes[].notation
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `score.moments[].notes[].notation.position` | int | Staff position of the written pitch on the clef (E4 on a treble staff is 0, B4 4, F5 8, C4 -2) |
+| `score.moments[].notes[].notation.head` | string | `"whole"` (open, no stem), `"half"` (open, stem) or `"filled"` |
+| `score.moments[].notes[].notation.stem` | string or null | `"up"` or `"down"`: the file's direction; else up for grace notes; else, in a measure with several voices, up for the first voice and down for the others; else away from the note furthest from the middle line. `null` for whole notes |
+| `score.moments[].notes[].notation.stem_span` | int or null | The notes of a chord share one stem, drawn by the head at its root (the lowest for an up stem, the highest for a down stem) with `stem_span` = staff positions from that head to the chord's other end (0 for a single note). The other heads have `null` and draw no stem or flags |
+| `score.moments[].notes[].notation.flags` | int | eighth 1, 16th 2, 32nd 3, 64th 4, else 0; grace notes 1 |
+| `score.moments[].notes[].notation.dots` | int | Dots |
+| `score.moments[].notes[].notation.accidental` | string or null | `"sharp"`, `"flat"`, `"natural"`, `"double-sharp"`, `"double-flat"` or `null`. A file that prints accidentals (`<accidental>`) is followed exactly; otherwise they are worked out from the key signature and the accidentals earlier in the bar (per step and octave) |
+| `score.moments[].notes[].notation.tie_out` | bool | A tie leaves this head (drawn as a short arc to the right; the continuation's head in a later column gets one from the left) |
+| `score.moments[].notes[].notation.grace` | bool | A grace note (drawn at 65 % size) |
 
 #### score.moments[].notes[].alternatives[]
 
@@ -402,11 +484,12 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 
 ### Example: the sample piece, one moment
 
-Real output (`Session().open_sample()`, moment 9 of 10):
+Real output (`Session().open_sample()`, the last of 12 moments; the written B5 sits above
+the top line, while `name` is the sounding B4):
 
 ```json
 {
-  "index": 9, "measure": "4", "beat": "3", "onset": 14.0,
+  "index": 11, "measure": "4", "beat": "3", "onset": 14.0,
   "flag": "unplayable", "flag_titles": ["Held note released", "Close call"],
   "notes": [{
     "id": 14, "name": "B4", "duration": 2.0, "grace": false, "placed": true,
@@ -415,9 +498,21 @@ Real output (`Session().open_sample()`, moment 9 of 10):
       {"string": 1, "fret": 7, "extra": 0.0, "current": true},
       {"string": 2, "fret": 12, "extra": 0.5, "current": false},
       {"string": 3, "fret": 16, "extra": 0.9, "current": false}
-    ]
-  }]
+    ],
+    "notation": {"position": 11, "head": "half", "stem": "up", "stem_span": 0, "flags": 0,
+                 "dots": 0, "accidental": null, "tie_out": false, "grace": false}
+  }],
+  "extra": false, "key": 0, "key_change": false, "time": null, "rests": [], "tied": []
 }
+```
+
+and an extra moment, where the C5 tied over from bar 2 continues (no fret number there):
+
+```json
+{"index": 6, "measure": "3", "beat": "1", "onset": 8.0, "flag": null, "flag_titles": [],
+ "notes": [], "extra": true, "key": 0, "key_change": false, "time": null, "rests": [],
+ "tied": [{"position": 5, "head": "filled", "stem": "down", "stem_span": 0, "flags": 0,
+           "dots": 0, "tie_out": false}]}
 ```
 
 and its `stats`: `{"notes": 15, "placed": 15, "unplaced": 0, "released": 1, "unplayable": 1,

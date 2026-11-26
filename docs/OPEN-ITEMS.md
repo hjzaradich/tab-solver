@@ -56,6 +56,19 @@ why it matters. Remove a line when it is done.
 - **Focus is lost when the focused pin row is rebuilt**; controls look disabled only after 150 ms (clicks meanwhile are ignored by design).
 - **Accessibility**: no roving tabindex for notes (every note is a Tab stop); resize re-wrap uses rAF rather than a trailing debounce.
 
+## Sheet music (`src/tabapp/notation.py`, `src/tabapp/web/notationview.js`)
+
+- **Not drawn yet: beams, slurs, articulations, dynamics, lyrics** — every eighth note gets its own flag; slurs, staccato dots, accents, dynamics and lyrics in the file are ignored. See "add a notation feature" in [DEVELOPMENT.md](DEVELOPMENT.md).
+- **Multi-staff parts are drawn on one staff** — `build_notation` places every note of a piano-style part on the staff-1 clef by its written pitch; a bass-clef second staff becomes a pile of ledger lines.
+- **Clef changes are not drawn** — the first staff-1 clef is used for the whole piece (`_first_clef`); notes after a clef change are placed for the first clef.
+- **No notehead displacement for seconds** — two chord notes a step apart overlap on one side of the stem; accidentals of one chord can collide too (they are not stacked).
+- **Rests of several voices may collide** — `upper`/`lower` rows separate two voices, but a rest is not moved away from the other voice's notes.
+- **Key changes do not cancel the old key** — a change to fewer sharps or flats draws only the new signature, without naturals; a change to C major draws nothing at the change.
+- **Ties are short arcs** — a tie is drawn as an arc out of one head and into the next, not as one curve between them (they may be far apart or on different lines).
+- **Tuplets are drawn with their written value but no bracket or number.**
+- **The sheet music is not printed or exported** — the text export and MusicXML export are unchanged; there is no picture or PDF of the page.
+- **Glyph positions are tuned for Segoe UI Symbol** — on a machine without it (not Windows) the clef falls back to a letter and the other music fonts in the list may sit a little off.
+
 ## Window (`src/tabapp/desktop.py`)
 
 - **`save_dialog` builds the export twice** (once for the name, once to write); add a name-only helper in `Session`.

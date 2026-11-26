@@ -19,6 +19,7 @@ Tab Solver is two Python packages and one web page:
                          │             ├──► session.py ──► tabsolver (solve, read, write) │
    pywebview.api ───────►│ desktop.py ─┘       │                                          │
    (native window only)  │   (Bridge)          ├──► viewmodel.py        the score view    │
+                         │                     ├──► notation.py         the sheet music   │
                          │                     ├──► instrument_config.py                  │
                          │                     ├──► project.py          .tabproj files    │
                          │                     ├──► scan.py ──► Audiveris.exe (separate)  │
@@ -45,7 +46,7 @@ Tab Solver is two Python packages and one web page:
 | `src/tabsolver/shapes.py` | `Placement`, `Shape`, `shapes_for` (every valid fingering of one moment, eight rules) and `why_unplayable`. |
 | `src/tabsolver/cost.py` | `Weights`, `shape_cost`, `move_cost`, `shift_cost`. |
 | `src/tabsolver/solver.py` | `solve()`: segments, forward/backward shortest path, `Flag`, `Alternative`, `Solution`. See [SOLVER.md](SOLVER.md). |
-| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
+| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
 | `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
 | `src/tabsolver/cli.py` | The `tab-solver` command. `main()` returns 0, or 2 on a user error. |
 
@@ -54,20 +55,22 @@ Tab Solver is two Python packages and one web page:
 | Module | Responsibility |
 | --- | --- |
 | `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
-| `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution into the `score` part of the view (labels, moments, flags, titles, stats, hints). Pure function. |
+| `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution (+ the notation data) into the `score` part of the view (labels, moments, flags, titles, stats, hints, notehead data, extra rest/tie columns, signatures per measure). Pure function. |
+| `src/tabapp/notation.py` | `build_notation`: every drawing decision for the sheet music from a `Notation` (clef and its label, key-signature positions, staff positions, heads, stems and chord stems, flags, dots, accidentals, ties, rest rows, key/time per measure). Pure functions, no I/O. |
 | `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation with player sentences (`check()`, called by `from_dict` and `build`; limits `FRETS_RANGE`, `REACH_RANGE`, `OCTAVE_RANGE`, `MAX_STRINGS`), `build()` to a solver `Instrument` (a custom tuning reads like a guitar); `PRESET_LABELS`, `preset_list()`. |
 | `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
 | `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `audiveris_export_command`, `run_scan` (one run, with time limit), `transcribe` (a run plus the salvage run), `read_scan_output` (`ScanReport`), `kill_tree`, `progress_message`. Knows nothing about the session. |
 | `src/tabapp/server.py` | Local HTTP server: static page, JSON API (`ROUTES`), token and Host checks, `SessionError` → 400. |
 | `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose scanner, open the Audiveris page), `window_selftest`. The only module that imports `webview`, and only inside functions. |
 | `src/tabapp/__main__.py` | `python -m tabapp`: `parse_args`, `start_app`, window or browser mode, `--selftest`, `--window-selftest`. |
-| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner path, last instrument). |
+| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner path, last instrument, `show_notation`). |
 | `src/tabapp/applog.py` | `setup_logging`: one rotating `logs/app.log`. |
 | `src/tabapp/resources.py` | Paths of the files shipped in the package (`web_dir()`, `sample_path()`), also in the frozen build. |
 | `src/tabapp/web/index.html` | The page skeleton. Holds `{{TOKEN}}`, replaced by the server. |
 | `src/tabapp/web/api.js` | Every request the page makes; the token; the bridge lookup. |
 | `src/tabapp/web/app.js` | Behaviour: holds the latest view, runs commands one at a time (a queue), `render(view)` redraws everything; popover, Problems panel, scan polling, scanner dialog, export menu, drag-and-drop, toasts. |
-| `src/tabapp/web/tabview.js` | Draws the tab as SVG from `view.score` (layout only: columns, systems, fret numbers, flag marks). |
+| `src/tabapp/web/tabview.js` | Draws the tab as SVG from `view.score` (layout only: columns, systems, fret numbers, flag marks); with the sheet music on, makes room for it and calls `notationview.js` on the same columns. |
+| `src/tabapp/web/notationview.js` | Draws the notation staff of one system (clef, key and time signatures, noteheads, stems, flags, dots, accidentals, ledger lines, ties, rests) and reports how much room it needs. Pure drawing; imported only by `tabview.js`. |
 | `src/tabapp/web/style.css` | All styles; colours are custom properties with a dark-mode set. |
 | `src/tabapp/samples/study.musicxml` | The sample piece (same file as `tests/fixtures/study.musicxml`). |
 
@@ -127,6 +130,25 @@ its traceback, and the old document stays open.
 
 Unpin is the same path through `POST /api/unpin` → `Session.unpin`.
 
+### How a written note reaches the sheet music
+
+When a piece opens (or the part changes), `Session._load_music` (or `set_instrument`) calls
+`_read_notation`: `read_notation` (`src/tabsolver/musicxml.py`) walks the part with the same
+timing walk as `read_score` and returns each `<note>` as written (`WrittenNote`: step, alter,
+octave, note value, voice, stem, printed accidental, ties) with the id of the `Note` it
+belongs to; `build_notation` (`src/tabapp/notation.py`) decides everything drawable (staff
+position on the clef, head, stem and chord stem span, flags, dots, the accidental to show,
+rest rows, key and time per measure) and the result is kept in `_Loaded.notation` (a failure
+is logged and leaves `None`; the tab never depends on it). Octave and instrument changes
+keep it: it shows the file as written. `build_score_view` (`src/tabapp/viewmodel.py`) puts
+each note's head on its `notes[].notation`, adds rests and tie continuations to the column
+at their onset (or to a new `extra: true` column where no note starts), marks signatures
+on the first column of each measure and renumbers the columns. On the page, `renderTab`
+(`tabview.js`) keeps the extra columns only when `display.show_notation` is on, lays out
+the shared columns (wider for accidentals and dots), and `drawNotation`
+(`notationview.js`) draws each head at its column's x, so it sits exactly above its fret
+number; the head is a button with the fret number's handler and label.
+
 ### Scanning a PDF
 
 | Step | Thread | Where |
@@ -183,7 +205,7 @@ takes it only for short updates and for loading the result, never while Audiveri
 | --- | --- | --- |
 | Open document, solution, pins, notices, scan state | `Session` fields (`_loaded`, `_pins`, `_notices`, `_scan_state`) | One run |
 | Session work folder | `%TEMP%\tabsolver-XXXX\` (`source.musicxml`, `scan-N\`, `upload\`) | Removed by `Session.close()` |
-| Settings (scanner path, last instrument) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
+| Settings (scanner path, last instrument, show sheet music) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
 | Log | `%APPDATA%\TabSolver\logs\app.log` (1 MB, 3 old copies) | Kept |
 | Token, port | `AppServer` | One run |
 | Page state (popover, open panels, busy) | variables at the top of `app.js` | Until the page reloads; the server state is the truth |

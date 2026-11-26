@@ -46,7 +46,7 @@ Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audive
 python -m pytest
 ```
 
-About 950 tests, about 53 s (it was 87 s before the server's poll interval was shortened). No network, no Audiveris, no pywebview, no display needed.
+About 1100 tests, about 70 s on a quiet machine (twice that when it is busy). No network, no Audiveris, no pywebview, no display needed.
 Run it before and after every change. Useful variants:
 
 ```
@@ -100,7 +100,7 @@ PYTHONPATH=src python -m tabapp --selftest "$TEMP/selftest.json"
 prints (and writes to the file):
 
 ```
-{"ok": true, "version": "0.1.0", "notes": 15, "placed": 15, "flags": 2, "page_bytes": 9948, "frozen": false, "webview": true}
+{"ok": true, "version": "0.1.0", "notes": 15, "placed": 15, "flags": 2, "page_bytes": 10141, "frozen": false, "webview": true}
 ```
 
 ## Building TabSolver.exe
@@ -132,7 +132,8 @@ To release a new version: change `__version__` in `src/tabapp/__init__.py` and `
 - Tests mirror modules: `test_<module>.py` in `tests/` for `tabsolver`, in `tests/app/` for
   `tabapp`. Base names must be unique across the whole `tests/` tree (there are no
   `__init__.py` files).
-- Shared builders: `tests/helpers.py` (`note`, `seq`, `xml_note`, `xml_score`, `mxl_bytes`,
+- Shared builders: `tests/helpers.py` (`note`, `seq`, `xml_note` (with optional `type_`,
+  `dots`, `stem`, `accidental`, `staff`), `xml_rest`, `xml_score`, `mxl_bytes`,
   `TWO_PART_SCORE`). Import as `from helpers import ...`.
 - Fixtures: `tests/fixtures/study.musicxml` (the sample piece: a chord, a tie, a grace note
   and an impossible bar), `tests/fixtures/scan_page.png` (one synthetic staff for the real
@@ -209,7 +210,7 @@ Example: a new whole-number field `max_fret_span`.
 2. Compute everything shown in Python (wording, rounding, plurals); JavaScript only places it.
 3. Draw it: `src/tabapp/web/app.js` in the matching `render*` function (status bar:
    `renderStatus`; Problems: `renderProblems`; header: `renderHeader`), or in
-   `src/tabapp/web/tabview.js` for the tab itself. Put text in `textContent`, never HTML.
+   `src/tabapp/web/tabview.js` for the tab itself (`notationview.js` for the sheet music). Put text in `textContent`, never HTML.
 4. Tests: `tests/app/test_viewmodel.py` (score keys; note `VIEW_KEYS` there) or
    `tests/app/test_session.py` (top-level `VIEW_KEYS`), and the key table in [API.md](API.md).
 
@@ -225,7 +226,7 @@ Example: a new whole-number field `max_fret_span`.
    from the request (`test_no_route_handler_takes_a_path_from_the_body` checks).
 3. `src/tabapp/web/app.js`: call it as `runCommand(() => post("/api/transpose", {...}))`.
 4. Tests: the session method in `tests/app/test_session.py`; the route in
-   `tests/app/test_server.py` (and bump `len(ROUTES) == 10` in
+   `tests/app/test_server.py` (and bump `len(ROUTES) == 11` in
    `test_routes_table_points_at_handler_methods`). Document the route in [API.md](API.md)
    (`tests/test_docs.py` checks).
 
@@ -270,6 +271,40 @@ Use the bridge only for what needs the desktop: native dialogs, file paths, laun
 - The text tab (command line and text export) is `ascii_tab` in `src/tabsolver/render.py`,
   tested in `tests/test_render.py`.
 - Check by hand with the checklist below in light and dark mode and at 900 px wide.
+
+### …change how the sheet music is drawn
+
+- What is drawn (staff positions, stems, flags, accidentals, rest rows, the clef and its
+  label, key-signature positions): Python, `src/tabapp/notation.py` (`build_notation` and
+  its helpers `_stems`, `_accidentals`, `_measure_views`, `clef_view`, `key_positions`),
+  tested in `tests/app/test_notation.py`. Where heads, rests and tie continuations land in
+  the columns, and the extra columns: `_columns` and `_signature_marks` in
+  `src/tabapp/viewmodel.py`, tested in `tests/app/test_viewmodel.py`.
+- Pixels: `src/tabapp/web/notationview.js`. Constants at the top (`STEP`, `STEM`,
+  `HEAD_RX`, `CLEF_WIDTH`, ...); glyph sizes and offsets in `CLEF_GLYPH`,
+  `ACCIDENTAL_GLYPH`, `REST_GLYPH` (tuned on Segoe UI Symbol); one head in `drawHead`;
+  rests in `drawRests`; the staff, bar lines and the joining line in `drawStaff`. The room
+  the staff needs (column extras, leads, prefix, ink above and below) is measured there too
+  and used by `tabview.js` (`measureLayout`, `packSystems`, `staffGeometry`, `drawSystem`).
+- Colours: the `nv-*` classes in `src/tabapp/web/style.css`.
+- Check by hand with **Show sheet music** on, in light and dark mode, at 1400 and 900 px
+  wide (see the checklist below), and with it off: the tab must not change.
+
+### …add a notation feature (e.g. beams)
+
+1. Reading: if it needs something from the file (for beams, `<beam>`), add a field to
+   `WrittenNote` (or `WrittenRest`/`WrittenMeasure`) in `src/tabsolver/musicxml.py` and
+   fill it in `read_notation`; test in `tests/test_musicxml_notation.py`.
+2. Decision: compute what is drawn in `src/tabapp/notation.py` (for beams: which heads
+   form a group and the beam's slope; the stems of a beamed group then end on the beam, so
+   `_stems` changes too) and add the key to the head dicts; test in
+   `tests/app/test_notation.py`.
+3. View: pass the key through `_NOTE_NOTATION_KEYS`/`_TIED_KEYS` (or a new moment key) in
+   `src/tabapp/viewmodel.py`; document it in [API.md](API.md) (`tests/test_docs.py` fails
+   until you do).
+4. Drawing: `src/tabapp/web/notationview.js` (`drawHead`/`flag` for beams), and extra
+   room in `inkExtent` if it reaches further from the staff. Styles in `style.css`.
+5. Remove the item from [OPEN-ITEMS.md](OPEN-ITEMS.md) and check by hand.
 
 ### …support another scan engine
 
@@ -423,4 +458,12 @@ Run after changing anything under `src/tabapp/web/` (browser mode is fine:
 - [ ] Resize to 900 px wide: panels become drawers, no horizontal page scrollbar.
 - [ ] Dark theme renders legibly.
 - [ ] Keyboard: Tab reaches a fret number, Enter opens the popover, Escape closes it.
+- [ ] Switch **Show sheet music** on: a treble staff above each line of tab; bar 1 is E5 G5
+      A5 G5 (stems up) over a whole-note F3 with three ledger lines, bar 2 a C4–E5 chord on
+      one stem and a C5 tied into bar 3, bar 3 a small grace D5 and a half rest, bar 4 a
+      half rest and B5 over the F3. Every head is exactly above its fret number.
+- [ ] Click a notehead: the same popover opens and both the head and the fret number are
+      outlined. The head is not a second Tab stop.
+- [ ] Reload: the switch is remembered. Switch it off: the tab looks exactly as before.
+- [ ] Space on the focused switch toggles it.
 - [ ] Browser console shows no errors.

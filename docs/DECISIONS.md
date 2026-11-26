@@ -50,7 +50,7 @@ the code, the code and the `docs/` folder are right.
 | D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. | An editor is a project of its own. | High (a note editor). |
 | D8 | 2026-11-25 | Pins are the only editing: a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
 | D9 | 2026-11-25 | `.tabproj` is one JSON file with the MusicXML embedded, the instrument, the part and the pins; versioned (`version: 1`). | Work can be resumed without the original file. | Low: bump the version and keep reading v1. |
-| D10 | 2026-11-25 | Tab only, drawn as SVG; no standard notation. | Scope. | High. |
+| D10 | 2026-11-25 | Tab only, drawn as SVG; no standard notation. Superseded by N1–N6 below: the sheet music can now be shown above the tab. | Scope. | High. |
 | D11 | 2026-11-25 | One-folder PyInstaller build, windowed, no UPX, built outside OneDrive. | Starts faster and trips fewer antivirus false alarms than one-file; OneDrive locks build files. | Low. |
 | D12 | 2026-11-25 | The solver passes group shapes by `(held key, hand position)`; the result is identical to the plain all-pairs search. The plan's "keep the cheapest, earliest on a tie" grouping was found **not** to be exact (near-ties after adding the move cost), so each group keeps its records (forward) or Pareto front (backward). Checked against an oracle on random scores. | Dense 48-bar piece went from 0.4–0.9 s to 0.31 s; a harder 96-bar piece from 5.8–10 s to 2.0 s. | Low: the plain loop is in `tests/test_solver_oracle.py`. |
 | D13 | 2026-11-25 | Infinite and NaN costs from extreme weights are tolerated: the passes skip them exactly as the plain loop would never pick them. Old outcomes kept: `barre=inf` gives a NaN `total_cost`; `shift_count=inf` with no shift-free path flags `too_wide`. | Never crash on a weight experiment. | Low. |
@@ -111,6 +111,28 @@ Each cause was confirmed by running Audiveris 5.11 by hand.
 | S2 | 2026-11-25 | Salvage run: when the first run writes no music but its log names valid and invalid sheets and it saved `<stem>.omr`, `transcribe` runs `Audiveris -batch -export -sheets <valid> -- <stem>.omr` and the player is told how many pages were skipped. If that also fails, the first run's error is shown. | One sheet without staves (a JPEG's hidden preview picture, a PDF title page) aborts the whole book, though the good sheets were already transcribed and saved. | Low: `transcribe` falls back to `run_scan`. |
 | S3 | 2026-11-25 | Quality notices come from the scanner's log (`read_scan_output`): staff lines under 16 pixels apart, staves without a recognised clef, skipped pages. The error text drops Java stack traces and repeats, keeps 8 lines, and adds a sentence when no staff lines were found. | A small or curved photo gave wrong pitches silently; the player could not tell a bad picture from a bad program. | Wording; the thresholds are first guesses. |
 
+## Sheet music above the tab (2026-11-25)
+
+The owner asked for "a setting where it shows the tab alongside the sheet music (not the
+photo, but a recreated version from the scan)" and chose a staff drawn by the app directly
+above each tab line, every note above its fret number, so scan mistakes are easy to spot.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| N1 | 2026-11-25 | The notation shows the file **as written**: the spelling, octave and clef in the MusicXML, whatever the Octave and instrument settings. It is a redrawing of the source, not of the solver's result. | Its job is checking the file (a scan) against the printed page. | Low. |
+| N2 | 2026-11-25 | One staff per system with the clef of staff 1; notes of other staves of the part go on that staff by written pitch (ledger lines as needed); clef changes after the first are ignored; with no usable clef a treble clef is assumed, drawn muted and labelled "No clef in the file; treble clef assumed". A clef whose sign is not G, F or C (percussion, TAB) counts as no clef. | First version; guitar music has one staff. | Medium (multi-staff layout). |
+| N3 | 2026-11-25 | Every decision is made in Python (`src/tabapp/notation.py`): staff position, head, stem, flags, dots, accidental, tie per note; rests and signatures per column. `notationview.js` only turns numbers into pixels. | The project rule (D2); everything shown is tested with pytest. | — |
+| N4 | 2026-11-25 | Rests and tie continuations get their own `extra: true` columns where no note starts (an empty bar gets one from its whole-bar rest); the tab draws nothing there, and with the switch off the page leaves them out, so the tab is unchanged. Moment indexes (and `flags[].moment`) number the final list. | Bars keep their rhythm and an empty bar shows its rest; the tab stays as it was. | Low. |
+| N5 | 2026-11-25 | The switch is `show_notation` in `settings.json`, part of the view (`display.show_notation`), changed only through `POST /api/display`. Default off. | Remembered between runs; one command, testable. | Low. |
+| N6 | 2026-11-25 | Glyphs come from fonts already on Windows (`Segoe UI Symbol` first in the list), with simple fallbacks (a letter for the clef, drawn rests); whole and half rests, noteheads, stems, flags and ties are drawn as shapes. No font files are added. | No third-party files; Segoe UI Symbol has the musical-symbols block. | Low. |
+| N7 | 2026-11-25 | The notes of a chord (same measure, onset, voice and value) share one stem: its direction comes from the file, else the voice rule, else the head furthest from the middle line (equally far: down); the head at the stem's root carries `stem_span`, the others `stem_span: null` and draw no stem or flags. The key `stem_span` was added to the brief's note and tie data for this. | Without it, a chord whose notes straddle the middle line drew stems both ways and one flag per note. | Low. |
+| N8 | 2026-11-25 | Grace-note stems go up unless the file says otherwise (the brief's position rule would point a high grace note's stem down). | Printed music always puts grace-note stems up. | One line. |
+| N9 | 2026-11-25 | Rests with `print-object="no"` are not read as rests: they are not printed. | Notation programs use them to fill voices; drawing them would show rests that are not on the page. | One line. |
+| N10 | 2026-11-25 | Order of columns at one onset: an extra column holding a rest, then grace-note moments, then the main moment, then an extra column holding only tie continuations. A measure without any column passes its key change and time signature on to the next column. | The brief asked for a simple, deterministic rule; nothing is lost. | Low. |
+| N11 | 2026-11-25 | Derived accidentals (files that print none): per measure and per (step, octave), starting from the key signature; a tie continuation gets none and changes nothing. A file that prints any `<accidental>` is followed exactly. | The usual engraving rule; scanners usually print what they read. | Low. |
+| N12 | 2026-11-25 | Key-signature positions come from Python per clef (`key_positions`): the treble pattern moved to the clef, except the tenor clef's sharps, which use their own pattern. A time signature, and a key change inside a system, are drawn in the lead of their measure, after the bar line. | Matches printed music; the page needs no clef knowledge. | Low. |
+| N13 | 2026-11-25 | Stems are 35 px (3.5 spaces) long but always reach the middle line, as in printed music. Between the staves: 34 px from the bottom line, 26 px below the lowest ledger line, 14 px below any other notation ink, whichever is most (plus room for stacked unplaced notes). | The brief's numbers; the extra rules keep down stems and unplaced names off the tab. | Low. |
+
 ## Known simplifications (accepted for v1)
 
 Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
@@ -132,7 +154,8 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
 
 ## Deliberately left out of v1
 
-- Editing notes; standard-notation rendering; audio playback; printing or PDF export;
+- Editing notes; standard notation beyond the first version (N1–N13: no beams, slurs,
+  articulations, dynamics, lyrics; see [OPEN-ITEMS.md](OPEN-ITEMS.md)); audio playback; printing or PDF export;
   showing fingerings beyond the hover text; several documents at once.
 - macOS and Linux packaging (the code is mostly portable; `scan.kill_tree` and the build
   script are Windows-specific).

@@ -68,6 +68,20 @@ Click a problem to jump to it. If most notes are out of range, a hint suggests c
 The status bar shows how many notes were placed, the total "cost" (lower is easier to play)
 and how long solving took.
 
+## Showing the sheet music
+
+Switch on **Show sheet music** in the top bar to see a five-line staff above every line of
+tab, like a guitar tab book: clef, key and time signatures, the notes with their lengths
+(heads, stems, flags, dots), accidentals, rests and ties. Every note sits exactly above its
+fret number, and clicking a note on the staff works like clicking its fret number.
+
+The staff is redrawn by Tab Solver from the file **as written** (the spelling, octave and
+clef in the MusicXML), whatever the Octave or instrument settings, so it is the place to
+check a scan: compare it with the printed page (**Show scan**) and any note the scanner
+misread stands out. When the file has no clef, a grey treble clef is assumed (hover it).
+Not drawn yet: beams (each note gets its own flag), slurs, articulations, dynamics and
+lyrics. The switch is remembered for next time.
+
 ## Changing a note (pins)
 
 Click a fret number. A small window lists every place that note can be played, each with
@@ -155,7 +169,7 @@ In the app window you choose where to save; in a browser the file goes to Downlo
 
 | What | Where |
 | --- | --- |
-| Settings (last instrument, scanner location) | `%APPDATA%\TabSolver\settings.json` |
+| Settings (last instrument, scanner location, Show sheet music) | `%APPDATA%\TabSolver\settings.json` |
 | Log (every error, with details) | `%APPDATA%\TabSolver\logs\app.log` (plus up to 3 older ones, `app.log.1`…) |
 | Temporary copies of open files | a `tabsolver-…` folder in `%TEMP%`, removed when the app closes |
 
@@ -245,8 +259,9 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 978 passed, 1 opt-in test deselected (about 68 s; 2026-11-25, after the scan fixes) |
-| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 20 s) |
+| Automated tests (`python -m pytest`) | 1112 passed, 1 opt-in test deselected (2026-11-25, after the sheet music was added; 105 s on a busy machine where the earlier 978-test suite took 135 s at the same time, about 68 s when quiet) |
+| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 30 s) |
+| **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |
 | Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23.1 MB; rebuilt after the final fix wave) |
 | The page, walked through by hand in a browser | Done (sample, pins, capo, bass, export, narrow window, dark mode) |
