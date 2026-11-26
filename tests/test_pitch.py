@@ -17,3 +17,17 @@ def test_pitch_name_uses_sharps():
 def test_parse_pitch_rejects_garbage(bad):
     with pytest.raises(ValueError):
         parse_pitch(bad)
+
+
+# --- final fix wave, item D: lower-case note letters ---
+
+@pytest.mark.parametrize("text, midi", [
+    ("e2", 40), ("a2", 45), ("f#3", 54), ("bb1", 34), ("Bb1", 34), ("b1", 35), ("c4", 60),
+])
+def test_parse_pitch_accepts_lower_case_letters(text, midi):
+    assert parse_pitch(text) == midi
+
+@pytest.mark.parametrize("bad", ["h2", "e", "e2 ", "eB2", "e##2", "E2b"])
+def test_parse_pitch_still_rejects_bad_lower_case(bad):
+    with pytest.raises(ValueError):
+        parse_pitch(bad)

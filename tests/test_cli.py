@@ -47,3 +47,35 @@ def test_unreadable_file_returns_2(tmp_path, capsys, name, data):
     bad.write_bytes(data)
     assert main([str(bad)]) == 2
     assert "error:" in capsys.readouterr().err
+
+
+# --- final fix wave, items A and D ---
+
+def _frets(path):
+    return [(x.findtext("notations/technical/string"), x.findtext("notations/technical/fret"))
+            for x in ET.parse(path).getroot().iter("note") if x.find("pitch") is not None]
+
+def test_custom_tuning_reads_like_the_guitar_preset(tmp_path, capsys):
+    preset, custom = tmp_path / "preset.musicxml", tmp_path / "custom.musicxml"
+    assert main([str(STUDY), "-o", str(preset)]) == 0
+    assert main([str(STUDY), "-o", str(custom), "--tuning", "e2 a2 d3 g3 b3 e4"]) == 0
+    assert _frets(custom) == _frets(preset)
+    assert "custom: E2 A2 D3 G3 B3 E4" in capsys.readouterr().out
+
+def test_custom_tuning_with_octave_shift_zero_reads_as_written(tmp_path, capsys):
+    out = tmp_path / "o.musicxml"
+    assert main([str(STUDY), "-o", str(out), "--tuning", "E2 A2 D3 G3 B3 E4", "--octave-shift", "0"]) == 0
+    assert _frets(out) != _frets_of_guitar(tmp_path)
+
+def _frets_of_guitar(tmp_path):
+    out = tmp_path / "g.musicxml"
+    assert main([str(STUDY), "-o", str(out)]) == 0
+    return _frets(out)
+
+def test_tuning_help_says_low_string_first(capsys):
+    with pytest.raises(SystemExit):
+        main(["--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert 'low string first, e.g. "E2 A2 D3 G3 B3 E4"' in help_text
+    tuning_help = help_text.rsplit("--tuning TUNING", 1)[1].split("--frets", 1)[0]
+    assert "octave" in tuning_help

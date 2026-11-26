@@ -52,3 +52,14 @@ def test_long_score_wraps_at_measure_boundaries():
     blocks = text.split("\n\n")
     assert len(blocks) == 3
     assert all(len(line) <= 20 and line.endswith("|") for b in blocks for line in b.splitlines())
+
+
+def test_mixed_chord_draws_placed_notes_and_marks_the_moment():
+    # Item B: C3 E3 G3 are tabbed, the C1 below the range is flagged; both must show.
+    score = Score.of([note(0, 48, 0), note(1, 52, 0), note(2, 55, 0), note(3, 24, 0)])
+    sol = solve(score, G)
+    lines = ascii_tab(score, sol, G).splitlines()
+    assert len(lines) == 7 and lines[6].strip() == "!"
+    drawn = {i: lines[p.string - 1][2:5].rstrip("-") for i, p in sol.placements.items()}
+    assert sorted(drawn) == [0, 1, 2]
+    assert all(drawn[i] == str(sol.placements[i].fret) for i in drawn)

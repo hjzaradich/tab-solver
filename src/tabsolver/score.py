@@ -5,7 +5,7 @@ strings, frets or file formats. All times are in quarter notes from the start.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Iterable
 
@@ -26,6 +26,18 @@ class Note:
 class Score:
     """An ordered collection of notes, sorted by (onset, grace first, id)."""
     notes: tuple[Note, ...]
+    # id -> note, built once. WHY: by_id is called per note while building views and tab;
+    # a scan made that quadratic. Left out of __init__, ==, hash and repr, so a Score
+    # still compares, hashes and prints by its notes alone.
+    _by_id: dict[int, Note] = field(init=False, repr=False, compare=False, hash=False)
+
+    def __post_init__(self) -> None:
+        # The dataclass is frozen, so the cache is set past its __setattr__. On a repeated
+        # id the first note wins, as it did when by_id scanned the notes in order.
+        by_id: dict[int, Note] = {}
+        for n in self.notes:
+            by_id.setdefault(n.id, n)
+        object.__setattr__(self, "_by_id", by_id)
 
     @classmethod
     def of(cls, notes: Iterable[Note]) -> "Score":
@@ -34,10 +46,7 @@ class Score:
 
     def by_id(self, note_id: int) -> Note:
         """Return the note with this id; raise KeyError if absent."""
-        for n in self.notes:
-            if n.id == note_id:
-                return n
-        raise KeyError(note_id)
+        return self._by_id[note_id]
 
 
 @dataclass(frozen=True)

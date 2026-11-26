@@ -178,3 +178,14 @@ def test_view_is_json_serialisable():
     score = read_score(STUDY, default_octave_shift=-1)
     v = view_of(score, pins={0: (2, 5)})
     assert json.loads(json.dumps(v)) == v
+
+
+def test_mixed_chord_places_the_playable_notes_and_marks_the_moment():
+    # Item B: one note below the range no longer costs the chord its tab.
+    v = view_of(Score.of([note(0, 48, 0), note(1, 52, 0), note(2, 55, 0), note(3, 24, 0)]))
+    m = v["moments"][0]
+    assert m["flag"] == "unplayable" and "Out of range" in m["flag_titles"]
+    assert [(n["id"], n["placed"]) for n in m["notes"]] == [(0, True), (1, True), (2, True), (3, False)]
+    flag = next(f for f in v["flags"] if f["kind"] == "unplayable")
+    assert (flag["note_ids"], flag["moment"]) == ([3], 0)
+    assert v["stats"]["placed"] == 3 and v["stats"]["unplaced"] == 1

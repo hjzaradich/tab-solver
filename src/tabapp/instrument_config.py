@@ -91,8 +91,11 @@ class InstrumentConfig:
                 open_reach=self.open_reach,
                 barre_reach=self.barre_reach,
             )
+        # A custom tuning is assumed to be a guitar-family instrument, written an octave
+        # above where it sounds (like every preset); Octave "As written" covers the rest.
         return custom(
             self.tuning,
+            written_octave_shift=-1,
             frets=self.frets,
             capo=self.capo,
             open_reach=self.open_reach,

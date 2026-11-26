@@ -80,3 +80,9 @@ def test_preset_label_falls_back_to_name(monkeypatch):
     import tabapp.instrument_config as ic
     monkeypatch.setitem(ic.PRESETS, "lute", PRESETS["guitar"])
     assert preset_list()[-1]["label"] == "guitar"
+
+
+def test_custom_tuning_is_read_like_a_guitar():
+    # Item A: written an octave above where it sounds, like the presets.
+    inst = InstrumentConfig(preset=None, tuning="E2 A2 D3 G3 B3 E4").build()
+    assert inst.written_octave_shift == PRESETS["guitar"].written_octave_shift == -1

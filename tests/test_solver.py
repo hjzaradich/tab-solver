@@ -110,3 +110,45 @@ def test_three_hundred_notes_in_reasonable_time():
     start = time.perf_counter()
     solve(seq(*([48, 50, 52, 53, 55, 57, 59, 60, 62, 64] * 30)), G)
     assert time.perf_counter() - start < 5
+
+
+# --- final fix wave, item B: out-of-range notes are taken out one by one ---
+
+def _chord(*pitches, onset=0, first_id=0, dur=1):
+    return [note(first_id + k, p, onset, dur) for k, p in enumerate(pitches)]
+
+def test_chord_with_one_out_of_range_note_keeps_the_rest():
+    # C3 E3 G3 are playable; C1 (24) is below the guitar's low E2.
+    sol = solve(Score.of(_chord(48, 52, 55, 24)), G)
+    assert sorted(sol.placements) == [0, 1, 2]
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (3,))]
+    assert bad[0].message == "C is outside the range of guitar"
+    for i, pitch in enumerate((48, 52, 55)):
+        p = sol.placements[i]
+        assert G.open_strings[p.string - 1] + p.fret == pitch
+
+def test_moment_of_only_out_of_range_notes_is_flagged_once():
+    sol = solve(Score.of([note(0, 48, 0), *_chord(24, 100, onset=1, first_id=1), note(3, 50, 2)]), G)
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (1, 2))]
+    assert bad[0].message == "C and E is outside the range of guitar"
+    assert sorted(sol.placements) == [0, 3]
+
+def test_held_note_is_enforced_across_a_mixed_out_of_range_moment():
+    # The low F rings for four beats; beat 2 is A3 plus an out-of-range note.
+    score = Score.of([note(0, 41, 0, 4), note(1, 100, 1), note(2, 57, 1), note(3, 69, 2)])
+    sol = solve(score, G)
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (1,))]
+    assert sorted(sol.placements) == [0, 2, 3]
+    assert (sol.placements[0].string, sol.placements[0].fret) == (6, 1)
+    # Still held at beat 3: the A4 may only use spots that keep F on string 6 fret 1.
+    assert [(a.string, a.fret) for a in sol.alternatives[3]] == [(1, 5)]
+
+def test_mixed_moment_with_a_held_note_conflict_still_flags_held_note():
+    # Out-of-range E7 is taken out first; the remaining B4 still forces the held F to go.
+    sol = solve(Score.of([note(0, 41, 0, 4), note(1, 71, 1), note(2, 100, 1)]), G)
+    bad = [f for f in sol.flags if f.kind == "unplayable"]
+    assert [(f.reason, f.note_ids) for f in bad] == [("out_of_range", (2,)), ("held_note", (1,))]
+    assert sorted(sol.placements) == [0, 1]

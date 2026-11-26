@@ -29,7 +29,10 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--instrument", default=None,
                    help=f"preset name (default: {DEFAULT_INSTRUMENT}); one of "
                         + ", ".join(instrument_mod.PRESETS))
-    p.add_argument("--tuning", help='custom tuning, highest string first, e.g. "E2 A2 D3 G3 B3 E4"')
+    p.add_argument("--tuning",
+                   help='custom tuning, low string first, e.g. "E2 A2 D3 G3 B3 E4"; read like a '
+                        "guitar (music written an octave above where it sounds; use "
+                        "--octave-shift 0 for an instrument written at pitch)")
     p.add_argument("--frets", type=int, help="highest fret on the neck")
     p.add_argument("--capo", type=int, help="capo fret")
     p.add_argument("--open-reach", type=int, help="highest fret the pinky reaches without a barre")
@@ -62,7 +65,9 @@ def _build_instrument(args: argparse.Namespace) -> instrument_mod.Instrument:
     if args.tuning is not None:
         if args.instrument is not None:
             raise ValueError("--tuning cannot be combined with --instrument")
-        return instrument_mod.custom(args.tuning, **overrides)
+        # Custom tunings are assumed to be guitar-family: written an octave above where they
+        # sound, like every preset. --octave-shift 0 reads music written at pitch.
+        return instrument_mod.custom(args.tuning, written_octave_shift=-1, **overrides)
     name = args.instrument or DEFAULT_INSTRUMENT
     if name not in instrument_mod.PRESETS:
         raise ValueError(f"unknown instrument {name!r}; choose from "

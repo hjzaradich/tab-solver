@@ -52,3 +52,8 @@ def test_invalid_instruments_rejected(kwargs):
 def test_empty_tuning_rejected():
     with pytest.raises(ValueError):
         custom("")
+
+
+def test_custom_accepts_lower_case_tuning():
+    # Item D: "e2 a2 d3" is the same tuning as "E2 A2 D3".
+    assert custom("e2 a2 d3 g3 bb3 e4").open_strings == (64, 58, 55, 50, 45, 40)

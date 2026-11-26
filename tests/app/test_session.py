@@ -563,3 +563,32 @@ def test_score_without_parts(session):
     with pytest.raises(SessionError) as e:
         session.open_bytes("x.musicxml", data)
     assert str(e.value) == "Cannot open x.musicxml: the file has no parts."
+
+
+# --- final fix wave ---
+
+def _spots(v):
+    return [(n["id"], n["name"], n["string"], n["fret"])
+            for m in v["score"]["moments"] for n in m["notes"]]
+
+
+def test_custom_tuning_reads_like_the_guitar_preset(session):
+    # Item A: a custom tuning is assumed to be guitar-family, written an octave up.
+    guitar = session.open_path(STUDY)
+    custom = session.set_instrument({"preset": None, "tuning": "E2 A2 D3 G3 B3 E4"})
+    assert custom["instrument"]["name"] == "custom"
+    assert first_note(custom)["name"] == "E4"
+    assert _spots(custom) == _spots(guitar)
+    assert custom["score"]["flags"] == guitar["score"]["flags"]
+
+
+def test_custom_tuning_with_octave_as_written(session):
+    session.open_path(STUDY)
+    v = session.set_instrument({"preset": None, "tuning": "E2 A2 D3 G3 B3 E4", "octave_shift": 0})
+    assert first_note(v)["name"] == "E5"
+
+
+def test_custom_tuning_accepts_lower_case_names(session):
+    # Item D, through the app.
+    v = session.set_instrument({"preset": None, "tuning": "e2 a2 d3 g3 b3 e4"})
+    assert v["instrument"]["tuning_text"] == "E2 A2 D3 G3 B3 E4"

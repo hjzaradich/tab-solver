@@ -32,3 +32,26 @@ def test_grace_note_is_its_own_moment():
 def test_fractional_onsets():
     s = Score.of([note(0, 60, onset=Fraction(1, 3)), note(1, 62, onset=Fraction(2, 3))])
     assert [m.onset for m in moments(s)] == [Fraction(1, 3), Fraction(2, 3)]
+
+
+# --- final fix wave, item C: by_id is a lookup, not a scan ---
+
+def test_by_id_is_fast_on_a_long_score():
+    import time
+    score = seq(*[60] * 5000)
+    t0 = time.perf_counter()
+    for i in range(5000):
+        assert score.by_id(i).id == i
+    assert time.perf_counter() - t0 < 0.2
+
+def test_by_id_missing_raises_key_error():
+    import pytest
+    with pytest.raises(KeyError):
+        seq(60, 62).by_id(7)
+
+def test_score_equality_hash_and_repr_unchanged():
+    a, b = seq(60, 62, 64), seq(60, 62, 64)
+    assert a == b and hash(a) == hash(b) and a != seq(60, 62)
+    assert repr(a) == f"Score(notes={a.notes!r})"
+    a.by_id(0)  # using the lookup changes nothing visible
+    assert a == b and hash(a) == hash(b)

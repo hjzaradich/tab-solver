@@ -4,8 +4,10 @@
 played one after another form a *segment*, solved as one shortest-path problem:
 each moment offers the shapes from ``shapes_for``, a shape costs ``shape_cost``,
 and stepping from one shape to the next costs ``move_cost`` (infinite when a held
-note would have to move). Moments that cannot be played are flagged and their
-offending notes dropped; no note is ever moved or re-pitched to make things fit.
+note would have to move). A note outside the instrument's range is flagged and left
+out on its own, so the rest of its chord is still tabbed. Moments that cannot be played
+are flagged and their offending notes dropped; no note is ever moved or re-pitched to
+make things fit.
 
 After the forward pass, a backward pass over each segment gives, for every
 shape, the cheapest cost from that shape to the segment's end. Forward plus
@@ -36,7 +38,10 @@ class Flag:
     reason: str                  # out_of_range | same_string | too_many_fingers | too_wide | held_note | close_call
     measure: str
     beat: Fraction
-    note_ids: tuple[int, ...]    # the notes starting at the flagged moment (close call: the one note)
+    # The flagged notes, sorted: for out_of_range only the notes outside the instrument's
+    # range (other notes of that moment may be placed); for close_call the one note; for
+    # the other reasons every note left starting at the moment. Never empty.
+    note_ids: tuple[int, ...]
     message: str
 
 
@@ -161,6 +166,17 @@ def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | Non
 
     for m in moments(score):
         new = [notes[i] for i in m.starting]
+        # Notes with no spot on the instrument can never be placed, so they are flagged and
+        # taken out first. WHY: otherwise one note below the range would leave the whole
+        # chord without tab. (A pin is always a valid spot, so pins cannot change this.)
+        out = [n for n in new if not inst.positions(n.pitch)]
+        if out:
+            flags.append((m.index, _flag(out, "out_of_range", _MESSAGES["out_of_range"].format(
+                names=_names(out), inst=inst.name))))
+            dropped.update(n.id for n in out)
+            new = [n for n in new if n.id not in dropped]
+            if not new:
+                continue  # nothing left to play; held notes ring on and the segment goes on
         held = [notes[i] for i in m.sounding if i not in m.starting and i not in dropped]
         shapes = shapes_for(held + new, inst, pins)
         if shapes:
@@ -181,11 +197,11 @@ def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | Non
             segments.append(seg)
             seg = _start_segment(m, shapes, [shape_cost(s, inst, w) for s in shapes])
         else:
-            # The new notes cannot be played at all; held notes ring on undisturbed.
+            # The new notes cannot be played together; held notes ring on undisturbed.
+            # (Every remaining note has a spot, so the reason is never "out_of_range" here.)
             reason = why_unplayable(new, inst, pins)
-            named = [n for n in new if not inst.positions(n.pitch)] if reason == "out_of_range" else new
             flags.append((m.index, _flag(
-                new, reason, _MESSAGES[reason].format(names=_names(named), inst=inst.name))))
+                new, reason, _MESSAGES[reason].format(names=_names(new), inst=inst.name))))
             dropped.update(n.id for n in new)
 
     if seg.moments:

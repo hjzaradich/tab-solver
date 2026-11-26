@@ -12,20 +12,21 @@ _NATURAL = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
 # Output always uses sharps, so every pitch has exactly one canonical name.
 _SHARP_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
-_PITCH_RE = re.compile(r"([A-G])([#b]?)(-?\d+)")
+# The letter may be lower case ("e2", "bb1" = B-flat 1); the accidental is always # or b.
+_PITCH_RE = re.compile(r"([A-Ga-g])([#b]?)(-?\d+)")
 
 
 def parse_pitch(text: str) -> int:
-    """Return the MIDI number for a name like ``C4``, ``F#3`` or ``Bb1``.
+    """Return the MIDI number for a name like ``C4``, ``F#3``, ``Bb1`` or ``e2``.
 
-    Accepts one letter A-G, an optional single ``#`` or ``b``, and an integer
-    octave. Raises ValueError for anything else.
+    Accepts one letter A-G (either case), an optional single ``#`` or ``b``, and an
+    integer octave. Raises ValueError for anything else.
     """
     match = _PITCH_RE.fullmatch(text)
     if match is None:
         raise ValueError(f"not a pitch name: {text!r}")
     letter, accidental, octave = match.groups()
-    semitone = _NATURAL[letter] + {"": 0, "#": 1, "b": -1}[accidental]
+    semitone = _NATURAL[letter.upper()] + {"": 0, "#": 1, "b": -1}[accidental]
     # MIDI octaves start at C-1 = 0, hence the +1.
     return (int(octave) + 1) * 12 + semitone
 
