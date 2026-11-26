@@ -94,7 +94,7 @@ def test_view_is_json_serialisable(session):
 def test_open_study(session):
     v = session.open_path(STUDY)
     assert v["document"] == {"name": "study.musicxml", "kind": "musicxml", "parts": v["document"]["parts"],
-                             "part": 0, "has_original": False}
+                             "part": 0, "has_original": False, "original_kind": None}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["score"]["stats"]["placed"] == 15
     assert [f["message"] for f in v["score"]["flags"] if f["kind"] == "unplayable"] == [

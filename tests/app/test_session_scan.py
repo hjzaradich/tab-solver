@@ -86,7 +86,7 @@ def test_scan_opens_result(scanning):
     v = scanning.view()
     assert v["scan"] == IDLE
     assert v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"],
-                             "part": 0, "has_original": True}
+                             "part": 0, "has_original": True, "original_kind": "pdf"}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["notices"] == []
     assert scanning.original_path().read_bytes() == b"%PDF-"
@@ -102,6 +102,8 @@ def test_scan_through_open_path_copies_the_source(scanning, tmp_path):
     scanning.wait_for_scan(30)
     original = scanning.original_path()
     assert original == scanning._work_dir / "scan-1" / "input.png"
+    # The page shows an image (not a PDF frame) for a scanned picture.
+    assert scanning.view()["document"]["original_kind"] == "image"
     assert original.read_bytes() == b"\x89PNG" and page.exists()
     assert scanning.view()["document"]["name"] == "Page One.PNG"
 

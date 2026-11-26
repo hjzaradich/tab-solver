@@ -39,8 +39,9 @@ def test_view_of_a_scale():
     assert set(n) == NOTE_KEYS
     assert (n["id"], n["name"], n["placed"], n["string"], n["fret"], n["pinned"]) == (0, "C3", True, 5, 3, False)
     assert (n["duration"], n["grace"], n["finger"]) == (1.0, False, 3)
-    assert n["alternatives"][0] == {"string": 5, "fret": 3, "extra": 0.0}
-    assert all(set(a) == {"string", "fret", "extra"} for a in n["alternatives"])
+    assert n["alternatives"][0] == {"string": 5, "fret": 3, "extra": 0.0, "current": True}
+    assert all(set(a) == {"string", "fret", "extra", "current"} for a in n["alternatives"])
+    assert set(v["moments"][0]) == {"index", "measure", "beat", "onset", "flag", "flag_titles", "notes"}
     assert v["stats"]["notes"] == v["stats"]["placed"] == 3 and v["hints"] == []
 
 
@@ -139,6 +140,31 @@ def test_flag_titles(reason, title):
     v = build_score_view(score, solution, G, {})
     assert v["flags"][0]["title"] == title
     assert v["moments"][0]["flag"] == kind
+
+
+def test_moment_flag_titles():
+    # The study's last moment has a held-note flag and a close call: both titles, in flag order.
+    score = read_score(STUDY, default_octave_shift=-1)
+    v = view_of(score)
+    flagged = v["flags"][0]["moment"]
+    assert v["moments"][flagged]["flag_titles"] == ["Held note released", "Close call"]
+    assert all(m["flag_titles"] == [] for m in v["moments"] if m["index"] != flagged)
+
+
+def test_moment_flag_titles_are_distinct():
+    score = seq(64)
+    flags = [Flag("unplayable", "too_wide", "1", Fraction(1), (0,), "a"),
+             Flag("unplayable", "too_wide", "1", Fraction(1), (0,), "b")]
+    v = build_score_view(score, Solution({}, flags, {}, 0.0), G, {})
+    assert v["moments"][0]["flag_titles"] == ["Too wide"]
+
+
+def test_alternatives_mark_the_current_spot():
+    v = view_of(seq(64))  # E4: string 1 fret 0, also string 2 fret 5 ...
+    n = v["moments"][0]["notes"][0]
+    assert [a["current"] for a in n["alternatives"]] == [True] + [False] * (len(n["alternatives"]) - 1)
+    pinned = view_of(seq(64), pins={0: (2, 5)})["moments"][0]["notes"][0]
+    assert [(a["string"], a["fret"], a["current"]) for a in pinned["alternatives"] if a["current"]] == [(2, 5, True)]
 
 
 def test_grace_note_view():

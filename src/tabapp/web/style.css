@@ -151,7 +151,26 @@ button, input, select { font: inherit; color: inherit; }
   cursor: default;
 }
 
-.button:disabled:hover { background: var(--control); }
+.button:disabled:hover,
+.button[aria-disabled="true"]:hover { background: var(--control); }
+
+/* Controls disabled while a command runs only LOOK disabled after 150 ms (the busy
+   indicator's delay), so fast commands never flicker; they become usable at once. */
+body.is-busy .button[aria-disabled="true"],
+body.is-busy .popover-row[aria-disabled="true"],
+body.is-busy .field input:disabled,
+body.is-busy .field select:disabled {
+  transition: opacity 0.12s ease 150ms;
+}
+
+.popover-row[aria-disabled="true"],
+.field input:disabled,
+.field select:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.popover-row[aria-disabled="true"]:hover { background: transparent; }
 
 .button.wide { width: 100%; justify-content: center; margin-top: 16px; }
 
@@ -499,10 +518,12 @@ button, input, select { font: inherit; color: inherit; }
 
 .field input[type="text"] { font-family: var(--font-mono); font-size: 13px; }
 
-.field input:disabled {
+/* The tuning box outside "Custom tuning": shows the preset's tuning, not editable. */
+.field input.is-fixed {
   color: var(--muted);
   background: transparent;
   border-style: dashed;
+  opacity: 1;
 }
 
 .field input:focus-visible,
@@ -632,6 +653,8 @@ button, input, select { font: inherit; color: inherit; }
   fill: var(--danger);
   fill-opacity: 0.10;
 }
+
+.tab-flag-mark { fill: var(--danger); }
 
 .tab-close-call {
   stroke: var(--warning-mark);

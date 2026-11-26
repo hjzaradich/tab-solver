@@ -43,14 +43,21 @@ def build_score_view(score: Score, solution: Solution, inst: Instrument,
 
     # Per moment: "unplayable" beats "close_call" beats None.
     moment_flag: dict[int, str] = {}
+    # Per moment: the distinct flag titles, in flag order, so a flagged column can be
+    # described in words (not only by colour).
+    moment_titles: dict[int, list[str]] = {}
     for f in flags:
         if moment_flag.get(f["moment"]) != "unplayable":
             moment_flag[f["moment"]] = f["kind"]
+        titles = moment_titles.setdefault(f["moment"], [])
+        if f["title"] not in titles:
+            titles.append(f["title"])
 
     return {
         # A capo raises every open string, so the label is the capoed pitch.
         "string_labels": [pitch_letter(p + inst.capo) for p in inst.open_strings],
-        "moments": [_moment_view(m, score, solution, pins, moment_flag.get(m.index))
+        "moments": [_moment_view(m, score, solution, pins, moment_flag.get(m.index),
+                                 moment_titles.get(m.index, []))
                     for m in all_moments],
         "flags": flags,
         "stats": {
@@ -69,8 +76,8 @@ def build_score_view(score: Score, solution: Solution, inst: Instrument,
 
 
 def _moment_view(m: Moment, score: Score, solution: Solution, pins: Mapping[int, tuple[int, int]],
-                 flag: str | None) -> dict:
-    """One moment: where it is, its flag, and the notes that start there (by id)."""
+                 flag: str | None, flag_titles: list[str]) -> dict:
+    """One moment: where it is, its flag and flag titles, and the notes that start there (by id)."""
     ids = sorted(m.starting)
     first = score.by_id(ids[0])
     return {
@@ -79,6 +86,7 @@ def _moment_view(m: Moment, score: Score, solution: Solution, pins: Mapping[int,
         "beat": format_beat(first.beat),
         "onset": float(m.onset),
         "flag": flag,
+        "flag_titles": flag_titles,
         "notes": [_note_view(score.by_id(i), solution, pins) for i in ids],
     }
 
@@ -96,7 +104,8 @@ def _note_view(note: Note, solution: Solution, pins: Mapping[int, tuple[int, int
         "fret": p.fret if p else None,
         "finger": p.finger if p else None,
         "pinned": note.id in pins,
-        "alternatives": [{"string": a.string, "fret": a.fret, "extra": round(a.extra_cost, 2)}
+        "alternatives": [{"string": a.string, "fret": a.fret, "extra": round(a.extra_cost, 2),
+                          "current": p is not None and (a.string, a.fret) == (p.string, p.fret)}
                          for a in solution.alternatives.get(note.id, [])],
     }
 

@@ -27,6 +27,7 @@ const els = {
   exportMenu: byId("export-menu"),
   docName: byId("doc-name"),
   busy: byId("busy"),
+  busyText: byId("busy-text"),
   originalToggle: byId("original-toggle"),
   instrumentToggle: byId("instrument-toggle"),
   flagsToggle: byId("flags-toggle"),
@@ -75,6 +76,7 @@ const els = {
   scannerFound: byId("scanner-found"),
   scannerPath: byId("scanner-path"),
   scannerLink: byId("scanner-link"),
+  scannerLinkLine: byId("scanner-link-line"),
   scannerChoose: byId("scanner-choose"),
   scannerDesktopOnly: byId("scanner-desktop-only"),
   scannerClose: byId("scanner-close"),
@@ -103,7 +105,9 @@ let popover = null;            // {noteId} while the note popover is open
 let originalOpen = false;      // the "Show scan" panel
 let originalKey = "";          // which document the original panel currently shows
 let scanTimer = null;          // polls the scan while it runs
+let scanRefreshing = false;    // the full view is being fetched after a scan ended
 let dismissedScanError = "";   // the scan error the player closed
+let focusBeforeBusy = null;    // where focus was when controls were disabled
 let lastTabWidth = 0;          // the width the tab was last wrapped to
 
 const BUSY_DELAY_MS = 150;     // fast commands never flash the busy indicator
@@ -140,21 +144,60 @@ function isBusy() {
   return inFlight > 0;
 }
 
-/** Count commands in flight; show the busy indicator only if one takes a while. */
+/**
+ * Count commands in flight. While one runs, every control that would start a
+ * conflicting command is disabled (see syncDisabled), and the busy indicator shows
+ * once the command has taken BUSY_DELAY_MS. Disabled controls also only look
+ * disabled after that delay (style.css), so fast commands never flicker.
+ */
 function setInFlight(delta) {
+  const wasBusy = inFlight > 0;
   inFlight += delta;
   const busy = inFlight > 0;
+  if (busy && !wasBusy) focusBeforeBusy = document.activeElement;
   document.body.classList.toggle("is-busy", busy);
-  for (const button of [els.openButton, els.exportButton, els.emptyOpen, els.sampleButton]) {
-    // aria-disabled rather than disabled: a disabled button would drop keyboard focus.
-    button.setAttribute("aria-disabled", busy ? "true" : "false");
-  }
+  syncDisabled();
   if (busy && busyTimer === null) {
-    busyTimer = setTimeout(() => els.busy.classList.add("is-visible"), BUSY_DELAY_MS);
+    busyTimer = setTimeout(() => {
+      els.busy.classList.add("is-visible");
+      // Text in the live region, so screen readers announce it (visibility alone is not).
+      els.busyText.textContent = "Working…";
+    }, BUSY_DELAY_MS);
   } else if (!busy) {
     clearTimeout(busyTimer);
     busyTimer = null;
     els.busy.classList.remove("is-visible");
+    els.busyText.textContent = "";
+    restoreFocus();
+  }
+}
+
+// Form controls are disabled for real; buttons use aria-disabled (and their handlers
+// check isBusy()), because a disabled button would drop keyboard focus mid-command.
+const BUSY_FORM_CONTROLS = [els.preset, els.tuning, els.frets, els.capo, els.openReach,
+  els.barreReach, els.octave, els.part];
+const BUSY_BUTTONS = [els.openButton, els.exportButton, els.emptyOpen, els.sampleButton,
+  els.clearPins, els.popoverUnpin];
+
+/** Enable or disable the controls from the busy state and the view (custom tuning only). */
+function syncDisabled() {
+  const busy = isBusy();
+  const custom = Boolean(view && view.instrument.preset === null);
+  for (const control of BUSY_FORM_CONTROLS) {
+    control.disabled = busy || (control === els.tuning && !custom);
+  }
+  els.tuning.classList.toggle("is-fixed", !custom);
+  const buttons = [...BUSY_BUTTONS, ...els.popoverRows.querySelectorAll("button")];
+  for (const button of buttons) button.setAttribute("aria-disabled", busy ? "true" : "false");
+}
+
+/** After a command: if disabling a control took focus away, give it back. */
+function restoreFocus() {
+  const target = focusBeforeBusy;
+  focusBeforeBusy = null;
+  const lost = document.activeElement === null || document.activeElement === document.body;
+  if (lost && target && target.isConnected && !target.disabled && !target.closest("[hidden]")) {
+    target.focus({ preventScroll: true });
   }
 }
 
@@ -167,6 +210,8 @@ function bridgeView(result) {
 /** Make `next` the current view: render it, show its notices, follow a running scan. */
 function applyView(next) {
   view = next;
+  // A scan that (re)starts may fail the same way as one the player dismissed: show it again.
+  if (next.scan && next.scan.state === "running") dismissedScanError = "";
   render(view);
   for (const notice of next.notices || []) showToast(notice, "info");
   if (next.scan && next.scan.state === "running") startScanPolling();
@@ -203,8 +248,6 @@ function renderInstrument(v) {
   fillPresetOptions(v.presets);
   els.preset.value = inst.preset === null ? "" : inst.preset;
 
-  const custom = inst.preset === null;
-  els.tuning.disabled = !custom;
   setField(els.tuning, inst.tuning_text);
   setField(els.frets, inst.frets);
   setField(els.capo, inst.capo);
@@ -220,6 +263,7 @@ function renderInstrument(v) {
   const pins = Object.keys(v.pins).length;
   els.clearPins.hidden = pins === 0;
   els.clearPins.textContent = `Clear all pins (${pins})`;
+  syncDisabled();
 }
 
 /** Set an input from the view, unless the player is in the middle of editing it. */
@@ -290,7 +334,7 @@ function renderOriginal(v) {
   originalKey = key;
   const url = originalUrl() + "&doc=" + encodeURIComponent(key);
   let frame;
-  if (doc.name.toLowerCase().endsWith(".pdf")) {
+  if (doc.original_kind === "pdf") {
     frame = document.createElement("iframe");
     frame.title = "Original page";
   } else {
@@ -407,7 +451,7 @@ function alternativeRow(note, alt) {
   const row = document.createElement("button");
   row.type = "button";
   row.className = "popover-row";
-  const current = alt.string === note.string && alt.fret === note.fret;
+  const current = alt.current;
   const where = document.createElement("span");
   where.textContent = `String ${alt.string}, fret ${alt.fret}`;
   const cost = document.createElement("span");
@@ -415,7 +459,9 @@ function alternativeRow(note, alt) {
   cost.textContent = current ? "current" : formatExtra(alt.extra);
   row.append(where, cost);
   if (current) row.setAttribute("aria-current", "true");
+  row.setAttribute("aria-disabled", isBusy() ? "true" : "false");
   row.addEventListener("click", () => {
+    if (isBusy()) return; // visibly disabled meanwhile
     runCommand(() => post("/api/pin", { note_id: note.id, string: alt.string, fret: alt.fret }));
   });
   return row;
@@ -458,7 +504,7 @@ function renderProblems(v) {
   if (score.flags.length === 0) {
     nodes.push(paragraph("No problems found.", "muted"));
   } else {
-    nodes.push(paragraph(problemSummary(score.stats), "summary"));
+    nodes.push(paragraph(problemSummary(score.stats, score.flags.length), "summary"));
     const list = document.createElement("ul");
     list.className = "flag-list";
     list.append(...score.flags.map(flagRow));
@@ -467,12 +513,13 @@ function renderProblems(v) {
   els.flags.replaceChildren(...nodes);
 }
 
-/** "1 note cannot be placed · 3 close calls" from the view's counts. */
-function problemSummary(stats) {
+/** "1 note cannot be placed · 3 close calls" from the view's counts; never empty. */
+function problemSummary(stats, flagCount) {
   const parts = [];
   if (stats.unplaced) parts.push(plural(stats.unplaced, "note cannot be placed", "notes cannot be placed"));
   if (stats.released) parts.push(plural(stats.released, "held note released", "held notes released"));
   if (stats.close_calls) parts.push(plural(stats.close_calls, "close call", "close calls"));
+  if (parts.length === 0) parts.push(plural(flagCount, "problem", "problems"));
   return parts.join(" · ");
 }
 
@@ -552,7 +599,18 @@ function startScanPolling() {
   scanTimer = setInterval(pollScan, SCAN_POLL_MS);
 }
 
+function stopScanPolling() {
+  clearInterval(scanTimer);
+  scanTimer = null;
+}
+
+/**
+ * One poll. While the scan runs, update the banner. Once it has ended, fetch the full
+ * view; polling stops only when that view has arrived, so a failed fetch is retried
+ * on the next tick instead of leaving the "Scanning…" banner up for good.
+ */
 async function pollScan() {
+  if (scanRefreshing) return;
   let scan;
   try {
     scan = await scanStatus();
@@ -563,9 +621,18 @@ async function pollScan() {
     renderScan(scan);
     return;
   }
-  clearInterval(scanTimer);
-  scanTimer = null;
-  runCommand(getState);
+  scanRefreshing = true;
+  runCommand(async () => {
+    try {
+      const next = await getState();
+      stopScanPolling(); // applyView starts it again if another scan is running
+      return next;
+    } catch {
+      return null; // retried quietly on the next tick, like a missed poll
+    } finally {
+      scanRefreshing = false;
+    }
+  });
 }
 
 // ---------------------------------------------------------------- scanner dialog
@@ -590,7 +657,10 @@ function fillScannerDialog(v) {
   els.scannerPath.textContent = scanner.path || (scanner.found ? "Found automatically" : "");
   els.scannerPath.hidden = !els.scannerPath.textContent;
   els.scannerPath.classList.toggle("is-path", Boolean(scanner.path));
-  els.scannerLink.href = scanner.download_url;
+  const url = httpsUrl(scanner.download_url);
+  els.scannerLinkLine.hidden = url === null;
+  if (url !== null) els.scannerLink.href = url;
+  else els.scannerLink.removeAttribute("href");
   const hasBridge = bridge() !== null;
   els.scannerChoose.hidden = !hasBridge;
   els.scannerDesktopOnly.hidden = hasBridge;
@@ -602,12 +672,29 @@ function chooseScanner() {
   runCommand(async () => bridgeView(await api.choose_scanner()));
 }
 
+/** `value` if it is an https URL, else null (the link is then not shown at all). */
+function httpsUrl(value) {
+  try {
+    return new URL(value).protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 /** In the desktop window, links open in the player's browser through the bridge. */
 function openDownloadLink(event) {
   const api = bridge();
-  if (!api) return; // a plain browser follows the link itself (new tab)
+  const url = httpsUrl(els.scannerLink.getAttribute("href"));
+  // Without a usable bridge method the browser follows the link itself (new tab).
+  if (!api || typeof api.open_external !== "function" || url === null) return;
+  let pending;
+  try {
+    pending = api.open_external(url);
+  } catch {
+    return; // the bridge failed at once: fall back to the plain link
+  }
   event.preventDefault();
-  Promise.resolve(api.open_external(els.scannerLink.href)).then((result) => {
+  Promise.resolve(pending).then((result) => {
     if (result && typeof result.error === "string") showToast(result.error, "error");
   }, (error) => showToast(error.message || String(error), "error"));
 }
@@ -615,7 +702,7 @@ function openDownloadLink(event) {
 // ---------------------------------------------------------------- export menu
 
 function openExportMenu(focusFirst) {
-  if (els.exportButton.disabled) return;
+  if (els.exportButton.disabled || isBusy()) return;
   els.exportMenu.hidden = false;
   els.exportButton.setAttribute("aria-expanded", "true");
   if (focusFirst) menuItems()[0].focus();
@@ -712,8 +799,11 @@ function wireDragAndDrop() {
 
 // ---------------------------------------------------------------- toasts
 
-/** A message in the corner: "info" fades after a few seconds, "error" stays until closed. */
-function showToast(message, kind) {
+/**
+ * A message in the corner: "info" fades after a few seconds, "error" stays until closed.
+ * `action` ({label, run}) adds a button that closes the toast and calls run().
+ */
+function showToast(message, kind, action = null) {
   const toast = document.createElement("div");
   toast.className = `toast toast-${kind}`;
   toast.setAttribute("role", kind === "error" ? "alert" : "status");
@@ -725,7 +815,19 @@ function showToast(message, kind) {
   close.setAttribute("aria-label", "Dismiss");
   close.append(crossIcon());
   close.addEventListener("click", () => toast.remove());
-  toast.append(text, close);
+  toast.append(text);
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button";
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
+      toast.remove();
+      action.run();
+    });
+    toast.append(button);
+  }
+  toast.append(close);
   els.toasts.append(toast);
   if (kind !== "error") {
     setTimeout(() => {
@@ -791,7 +893,9 @@ function wireInstrumentForm() {
       }
     });
   }
-  els.clearPins.addEventListener("click", () => runCommand(() => post("/api/clear-pins")));
+  els.clearPins.addEventListener("click", () => {
+    if (!isBusy()) runCommand(() => post("/api/clear-pins"));
+  });
 }
 
 // ---------------------------------------------------------------- panels (narrow windows)
@@ -847,8 +951,9 @@ function wire() {
     openUploaded(file);
   });
 
-  els.exportButton.addEventListener("click", () => {
-    if (els.exportMenu.hidden) openExportMenu(false);
+  els.exportButton.addEventListener("click", (event) => {
+    // detail 0: activated by Enter or Space, so move into the menu as ArrowDown does.
+    if (els.exportMenu.hidden) openExportMenu(event.detail === 0);
     else closeExportMenu(false);
   });
   els.exportButton.addEventListener("keydown", (event) => {
@@ -874,7 +979,7 @@ function wire() {
 
   els.popoverClose.addEventListener("click", () => closePopover(true));
   els.popoverUnpin.addEventListener("click", () => {
-    if (popover) runCommand(() => post("/api/unpin", { note_id: popover.noteId }));
+    if (popover && !isBusy()) runCommand(() => post("/api/unpin", { note_id: popover.noteId }));
   });
 
   els.scannerButton.addEventListener("click", openScannerDialog);
@@ -912,5 +1017,24 @@ function wire() {
 
 // ---------------------------------------------------------------- start
 
+/**
+ * Fetch the first view. If that fails there is no view to render, so show the empty
+ * state (its buttons work without one) and an error with a "Try again" button.
+ */
+function loadFirstView() {
+  runCommand(async () => {
+    try {
+      return await getState();
+    } catch (error) {
+      if (!view) {
+        els.emptyState.hidden = false;
+        els.tabScroll.hidden = true;
+      }
+      showToast(error.message || String(error), "error", { label: "Try again", run: loadFirstView });
+      return null;
+    }
+  });
+}
+
 wire();
-runCommand(getState);
+loadFirstView();

@@ -25,6 +25,7 @@ const LABEL_FONT = 12;          // string labels
 const CHAR_WIDTH = 0.6;         // width of one monospace character, in ems
 const SYSTEM_GAP = 44;          // between systems
 const MEASURE_ROW = 16;         // room for the measure numbers above everything else
+const FLAG_ROW = 12;            // room for the "cannot be played" marks, when a system has one
 const UNPLACED_ROW = 13;        // one stacked unplaced note
 const ABOVE_LINES = 12;         // between the lowest unplaced note and the top string
 const BELOW_LINES = 16;         // under the bottom string (room for the close-call tick)
@@ -197,7 +198,8 @@ function svgText(content, attrs, className) {
 /** One system: a <div> holding its own <svg>, so a too-wide system scrolls by itself. */
 function drawSystem(system, ctx) {
   const stringCount = ctx.labels.length;
-  const top = MEASURE_ROW + maxUnplaced(system) * UNPLACED_ROW + ABOVE_LINES;
+  const flagRow = hasUnplayable(system) ? FLAG_ROW : 0;
+  const top = MEASURE_ROW + flagRow + maxUnplaced(system) * UNPLACED_ROW + ABOVE_LINES;
   const bottom = top + (stringCount - 1) * STRING_GAP;
   const height = bottom + BELOW_LINES;
   const factor = stretchFactor(system, ctx.justify);
@@ -241,6 +243,7 @@ function drawSystem(system, ctx) {
   for (const col of placed) {
     if (col.firstOfMeasure) drawMeasureNumber(marks, col);
     if (col.moment.flag === "close_call") drawCloseCall(marks, col, geometry);
+    if (col.moment.flag === "unplayable") drawUnplayableMark(marks, col);
     drawColumnNotes(notes, col, geometry, ctx);
   }
 
@@ -298,6 +301,33 @@ function drawMeasureNumber(group, col) {
   }, "tab-measure"));
 }
 
+/** True when any column of the system is flagged "unplayable". */
+function hasUnplayable(system) {
+  return system.measures.some((m) => m.moments.some((moment) => moment.flag === "unplayable"));
+}
+
+/**
+ * A small downward triangle above an "unplayable" column, under the measure numbers:
+ * a shape, so the flag does not rely on the red tint alone. Its tooltip lists the
+ * flag titles; screen readers get them from the notes' labels instead.
+ */
+function drawUnplayableMark(group, col) {
+  const y = MEASURE_ROW + 2;
+  const mark = svg("path", {
+    d: `M ${col.x - 4} ${y} L ${col.x + 4} ${y} L ${col.x} ${y + 7} Z`,
+    "aria-hidden": "true",
+  }, "tab-flag-mark");
+  const tip = svg("title");
+  tip.textContent = col.moment.flag_titles.join(" · ");
+  mark.append(tip);
+  group.append(mark);
+}
+
+/** The moment's flag titles as a suffix: ", Held note released, Close call" (or ""). */
+function flagSuffix(moment, separator) {
+  return moment.flag_titles.map((title) => separator + title).join("");
+}
+
 /** A short warning tick under the bottom string. */
 function drawCloseCall(group, col, g) {
   const y = g.bottom + 8;
@@ -338,7 +368,8 @@ function placedNote(note, col, g, ctx) {
   if (note.id === ctx.selectedNoteId) classes.push("is-selected");
 
   const where = `string ${note.string} fret ${note.fret}`;
-  const label = `${note.name}, ${where}${note.grace ? ", grace note" : ""}${note.pinned ? ", pinned" : ""}`;
+  const label = `${note.name}, ${where}${note.grace ? ", grace note" : ""}${note.pinned ? ", pinned" : ""}`
+    + flagSuffix(col.moment, ", ");
   const button = svg("g", {
     role: "button",
     tabindex: 0,
@@ -346,7 +377,7 @@ function placedNote(note, col, g, ctx) {
     "data-note-id": note.id,
   }, classes.join(" "));
   const tip = svg("title");
-  tip.textContent = `${note.name} · ${where} · finger ${note.finger}`;
+  tip.textContent = `${note.name} · ${where} · finger ${note.finger}` + flagSuffix(col.moment, " · ");
   button.append(tip);
   button.append(svg("rect", {
     x: col.x - hitW / 2, y: y - HIT_SIZE / 2, width: hitW, height: HIT_SIZE,
@@ -376,11 +407,11 @@ function unplacedNote(note, col, g, stackIndex, ctx) {
   const button = svg("g", {
     role: "button",
     tabindex: 0,
-    "aria-label": `${note.name}, cannot be placed`,
+    "aria-label": `${note.name}, cannot be placed` + flagSuffix(col.moment, ", "),
     "data-note-id": note.id,
   }, classes.join(" "));
   const tip = svg("title");
-  tip.textContent = `${note.name} · cannot be placed`;
+  tip.textContent = `${note.name} · cannot be placed` + flagSuffix(col.moment, " · ");
   button.append(tip);
   button.append(svg("rect", {
     x: col.x - Math.max(HIT_SIZE, width + 6) / 2, y: y - UNPLACED_ROW / 2 - 4,

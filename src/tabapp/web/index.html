@@ -25,7 +25,7 @@
   <button type="button" id="open-button" class="button">Open…</button>
 
   <div class="menu-wrap">
-    <button type="button" id="export-button" class="button" aria-haspopup="menu"
+    <button type="button" id="export-button" class="button" disabled aria-haspopup="menu"
             aria-expanded="false" aria-controls="export-menu">
       Export
       <svg class="chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" /></svg>
@@ -40,7 +40,7 @@
   <div class="doc-title">
     <span id="doc-name" class="doc-name"></span>
     <span id="busy" class="busy" role="status" aria-live="polite">
-      <span class="spinner" aria-hidden="true"></span><span class="visually-hidden">Working…</span>
+      <span class="spinner" aria-hidden="true"></span><span id="busy-text" class="visually-hidden"></span>
     </span>
   </div>
 
@@ -150,7 +150,7 @@
       </div>
     </div>
     <div id="tab-scroll" class="tab-scroll">
-      <div id="tab" class="tab-sheet" aria-label="Tab"></div>
+      <div id="tab" class="tab-sheet" role="region" aria-label="Tab"></div>
     </div>
   </section>
 
@@ -187,7 +187,7 @@
   <p class="scanner-status"><span id="scanner-dot" class="dot" aria-hidden="true"></span><span id="scanner-found"></span></p>
   <p id="scanner-path" class="scanner-path"></p>
   <p class="help">Scanning PDFs and images uses the free program Audiveris. Install it once and Tab Solver finds it by itself.</p>
-  <p><a id="scanner-link" class="link" target="_blank" rel="noopener">Get Audiveris</a></p>
+  <p id="scanner-link-line"><a id="scanner-link" class="link" target="_blank" rel="noopener">Get Audiveris</a></p>
   <p id="scanner-desktop-only" class="help">To choose a different location, use the desktop app.</p>
   <div class="dialog-actions">
     <button type="button" id="scanner-choose" class="button" hidden>Choose location…</button>

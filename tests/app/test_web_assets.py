@@ -34,7 +34,22 @@ def test_index_has_token_meta_and_required_ids():
     html = _text("index.html")
     assert '<meta name="app-token" content="{{TOKEN}}">' in html
     for element_id in REQUIRED_IDS:
-        assert html.count(f'id="{element_id}"') == 1, element_id
+        assert len(_id_matches(html, element_id)) == 1, element_id
+
+
+def _id_matches(html: str, element_id: str) -> list[str]:
+    # The look-behind keeps id="tab" from matching data-id="tab" or aria-id="tab".
+    return re.findall(rf'(?<![\w-])id="{re.escape(element_id)}"', html)
+
+
+def test_every_id_the_scripts_use_exists_once():
+    html = _text("index.html")
+    used = set()
+    for name in JS_FILES:
+        used.update(re.findall(r'(?:byId|getElementById)\(\s*"([^"]+)"\s*\)', _text(name)))
+    assert used, "no element lookups found; has the lookup helper been renamed?"
+    for element_id in sorted(used):
+        assert len(_id_matches(html, element_id)) == 1, element_id
 
 
 def test_no_external_resources():

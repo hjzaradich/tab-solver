@@ -149,7 +149,8 @@ class Session:
             return None
         doc = self._loaded.doc
         return {"name": doc.name, "kind": doc.kind, "parts": list(self._loaded.parts),
-                "part": self._loaded.part, "has_original": doc.original is not None}
+                "part": self._loaded.part, "has_original": doc.original is not None,
+                "original_kind": _original_kind(doc.original)}
 
     def _score_view(self) -> dict | None:
         if self._loaded is None:
@@ -626,6 +627,13 @@ def _initial_instrument(saved: dict | None) -> tuple[InstrumentConfig, Instrumen
             log.warning("saved instrument %r is unusable; using the default", saved)
     cfg = InstrumentConfig()
     return cfg, cfg.build()
+
+
+def _original_kind(original: Path | None) -> str | None:
+    """How the page shows the scanned page: "pdf" (in a frame), "image", or None without one."""
+    if original is None:
+        return None
+    return "pdf" if original.suffix.lower() == ".pdf" else "image"
 
 
 def _check_pin_input(*values: object) -> None:
