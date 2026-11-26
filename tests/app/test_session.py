@@ -94,7 +94,8 @@ def test_view_is_json_serialisable(session):
 def test_open_study(session):
     v = session.open_path(STUDY)
     assert v["document"] == {"name": "study.musicxml", "kind": "musicxml", "parts": v["document"]["parts"],
-                             "part": 0, "has_original": False, "original_kind": None}
+                             "part": 0, "has_original": False, "original_kind": None,
+                             "revision": 1}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["score"]["stats"]["placed"] == 15
     assert [f["message"] for f in v["score"]["flags"] if f["kind"] == "unplayable"] == [
@@ -317,18 +318,39 @@ def test_switch_to_custom_with_a_tuning(session):
     assert v["instrument"]["string_count"] == 5
 
 
+_TUNING_HINT = "Write the tuning low string first, like E2 A2 D3 G3 B3 E4."
+
+
 @pytest.mark.parametrize("data, message", [
-    ({"capo": 99}, "capo must be between 0 and frets - 1"),
-    ({"frets": "x"}, "frets must be a whole number"),
+    # Item F: every message is a sentence for the player.
+    ({"capo": 99}, "Capo must be a whole number from 0 to 18."),
+    ({"capo": -1}, "Capo must be a whole number from 0 to 18."),
+    ({"capo": 1.5}, "Capo must be a whole number from 0 to 18."),
+    ({"frets": 12, "capo": 12}, "Capo must be a whole number from 0 to 11."),
+    ({"frets": "x"}, "Frets must be a whole number from 1 to 36."),
+    ({"frets": 0}, "Frets must be a whole number from 1 to 36."),
+    ({"frets": 37}, "Frets must be a whole number from 1 to 36."),
+    ({"open_reach": 1}, "Reach, open hand must be a whole number from 2 to 12."),
+    ({"open_reach": 13}, "Reach, open hand must be a whole number from 2 to 12."),
+    ({"barre_reach": 1}, "Reach, with barre must be a whole number from 2 to 12."),
+    ({"barre_reach": True}, "Reach, with barre must be a whole number from 2 to 12."),
+    ({"octave_shift": 9}, "Octave must be a whole number from -3 to 3."),
+    ({"octave_shift": "auto"}, "Octave must be a whole number from -3 to 3."),
     ({"preset": "banjo"}, "Unknown instrument: banjo"),
-    ({"preset": None, "tuning": "X9"}, "not a pitch name: 'X9'"),
+    ({"preset": None, "tuning": "X9"}, f'"X9" is not a note name. {_TUNING_HINT}'),
+    ({"preset": None, "tuning": "E2 A2 D3 G3 B3 H4"}, f'"H4" is not a note name. {_TUNING_HINT}'),
+    ({"preset": None, "tuning": "   "}, "The tuning needs at least one string."),
+    ({"preset": None, "tuning": " ".join(["E2"] * 13)}, "A tuning can have at most 12 strings."),
 ])
 def test_set_instrument_rejects_bad_values(session, data, message):
+    session.open_path(STUDY)
+    before, saved = state(session.view()), settings_bytes()
     with pytest.raises(SessionError) as e:
         session.set_instrument(data)
     assert str(e.value) == message
     assert session.view()["instrument"]["capo"] == 0
     assert session.view()["instrument"]["preset"] == "guitar"
+    assert state(session.view()) == before and settings_bytes() == saved
 
 
 def test_failed_set_instrument_changes_nothing(session):

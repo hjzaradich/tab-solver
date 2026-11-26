@@ -25,7 +25,13 @@ from tabapp.desktop import run_desktop, webview_available, window_selftest
 from tabapp.server import AppServer, PortInUseError, make_server
 from tabapp.session import EXPORT_FORMATS, Session, SessionError
 
-log = logging.getLogger(__name__)
+# Not __name__: under "python -m tabapp" that is "__main__", outside the "tabapp" logger
+# that writes app.log, so the start-up line and start-up errors would be lost.
+log = logging.getLogger("tabapp")
+
+# MessageBoxW flags: an OK button, the "i" icon, and in front of the browser.
+_MB_OK, _MB_ICONINFORMATION, _MB_SETFOREGROUND = 0x0, 0x40, 0x10000
+_QUIT_TEXT = "Tab Solver is running in your web browser.\n\nClick OK to quit Tab Solver."
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -44,7 +50,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
 def start_app(args: argparse.Namespace) -> tuple[Session, AppServer]:
     """Set up logging, open ``args.file`` if given, and start the server.
 
-    A file that cannot be opened is printed and logged; the app still starts.
+    A file that cannot be opened is printed, logged and queued as a notice (so the first
+    view shows it even in the windowed exe, which has no console); the app still starts.
     Raises ``PortInUseError`` when ``args.port`` is taken.
     """
     setup_logging(args.debug)
@@ -58,6 +65,7 @@ def start_app(args: argparse.Namespace) -> tuple[Session, AppServer]:
             except SessionError as e:
                 log.warning("could not open %s: %s", args.file, e, exc_info=True)
                 print(str(e))
+                session.add_notice(str(e))
         server = make_server(session, port=args.port)
         try:
             server.start()
@@ -77,6 +85,26 @@ def wait_for_interrupt() -> None:
             time.sleep(1)
     except KeyboardInterrupt:
         pass
+
+
+def _quit_message_box() -> None:
+    """Show "running in your web browser … Click OK to quit" and block until it is closed."""
+    import ctypes  # Windows only; tkinter is left out of the build, so no Tk dialog
+
+    ctypes.windll.user32.MessageBoxW(None, _QUIT_TEXT, "Tab Solver",
+                                     _MB_OK | _MB_ICONINFORMATION | _MB_SETFOREGROUND)
+
+
+def wait_for_quit(no_console: bool) -> None:
+    """Block while the page runs in the browser, until the player asks to quit.
+
+    With a console: until Ctrl+C. Without one (the windowed exe on Windows) Ctrl+C can
+    never come, so a message box with an OK button is the way to quit instead.
+    """
+    if no_console and sys.platform == "win32":
+        _quit_message_box()
+    else:
+        wait_for_interrupt()
 
 
 def _show_window(session: Session, server: AppServer, args: argparse.Namespace) -> bool:
@@ -171,7 +199,9 @@ def _run_headless_selftest(args: argparse.Namespace) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the app; returns the process exit code."""
-    # A windowed exe has no console, so its standard streams are None.
+    # A windowed exe has no console, so its standard streams are None. Noted before they
+    # are replaced below, after which this could no longer be told.
+    no_console = sys.stdout is None
     if sys.stdout is None:
         sys.stdout = open(os.devnull, "w", encoding="utf-8")
     if sys.stderr is None:
@@ -195,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"Tab Solver is running at {server.url}")
         if not args.no_open:
             webbrowser.open(server.url)
-        wait_for_interrupt()
+        wait_for_quit(no_console)
     finally:
         server.stop()
         session.close()

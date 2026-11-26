@@ -250,7 +250,8 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `document.parts` | list of strings | One name per part (`<part-name>`, or `Part N` when blank) |
 | `document.part` | int | Index of the part shown (0-based) |
 | `document.has_original` | bool | True when the piece came from a scan, so `GET /api/original` works |
-| `document.original_kind` | string or null | `"pdf"` (shown in a frame), `"image"`, or `null` without a scan |
+| `document.original_kind` | string or null | `"pdf"` (shown in a frame), `"image"` (shown as a picture), `"unsupported"` (a `.tif`/`.tiff` page, which the window cannot draw: the panel says `This image type cannot be previewed here.`), or `null` without a scan |
+| `document.revision` | int | Counts the documents loaded in this run (any kind: file, project, sample or scan); rises by one with each, never on other commands. The page keys its cached scan preview on it, so two scans with the same file name never share a picture |
 
 ### instrument
 

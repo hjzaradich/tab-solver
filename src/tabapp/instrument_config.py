@@ -1,8 +1,8 @@
 """The instrument as the player sets it up: a plain, JSON-friendly description.
 
-``InstrumentConfig`` is validated on the way in (``from_dict``) and turned into
-a solver ``Instrument`` by ``build``; the solver's own ``ValueError`` messages
-pass through unchanged.
+``InstrumentConfig`` is validated on the way in (``from_dict``) and again by ``build``
+(``check``), with messages written for the player; ``build`` turns it into a solver
+``Instrument``. The solver's own (terser) messages are for the command line.
 """
 
 from __future__ import annotations
@@ -15,6 +15,16 @@ from tabsolver.instrument import PRESETS, Instrument, custom
 from tabsolver.pitch import parse_pitch, pitch_name
 
 
+# The limits the player may set; the page's inputs use the same numbers.
+FRETS_RANGE = (1, 36)
+REACH_RANGE = (2, 12)
+OCTAVE_RANGE = (-3, 3)
+# WHY a cap: shape enumeration grows very fast with the string count, and it runs while
+# the session lock is held, so a tuning with dozens of strings would freeze the app.
+MAX_STRINGS = 12
+_TUNING_HINT = "Write the tuning low string first, like E2 A2 D3 G3 B3 E4."
+
+
 def _tuning_of(inst: Instrument) -> str:
     # Tunings are written highest-numbered string first; open_strings is string 1 first.
     return " ".join(pitch_name(p) for p in reversed(inst.open_strings))
@@ -23,6 +33,12 @@ def _tuning_of(inst: Instrument) -> str:
 def _is_int(value: object) -> bool:
     # bool is an int subclass; a True capo is a mistake, not a 1.
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _whole_number(label: str, value: object, lo: int, hi: int) -> None:
+    """Raise ``ValueError("<label> must be a whole number from <lo> to <hi>.")`` unless it is one."""
+    if not (_is_int(value) and lo <= value <= hi):
+        raise ValueError(f"{label} must be a whole number from {lo} to {hi}.")
 
 
 @dataclass(frozen=True)
@@ -64,16 +80,34 @@ class InstrumentConfig:
             elif f.name == "tuning":
                 if not isinstance(value, str):
                     raise ValueError("tuning must be text")
-            elif f.name == "octave_shift":
-                if value is not None:
-                    if not _is_int(value):
-                        raise ValueError("octave_shift must be a whole number or empty")
-                    if not -3 <= value <= 3:
-                        raise ValueError("octave_shift must be between -3 and 3")
-            elif not _is_int(value):
-                raise ValueError(f"{f.name} must be a whole number")
             values[f.name] = value
-        return cls(**values)
+        config = cls(**values)
+        config.check()
+        return config
+
+    def check(self) -> None:
+        """Raise ``ValueError`` with a sentence for the player when a value is not allowed.
+
+        The one place the limits are checked; ``from_dict`` and ``build`` both call it, so
+        the solver's own checks never fire for a config.
+        """
+        _whole_number("Frets", self.frets, *FRETS_RANGE)
+        _whole_number("Capo", self.capo, 0, self.frets - 1)
+        _whole_number("Reach, open hand", self.open_reach, *REACH_RANGE)
+        _whole_number("Reach, with barre", self.barre_reach, *REACH_RANGE)
+        if self.octave_shift is not None:
+            _whole_number("Octave", self.octave_shift, *OCTAVE_RANGE)
+        if self.preset is None:  # a preset brings its own tuning; the text is not used
+            tokens = self.tuning.split()
+            if not tokens:
+                raise ValueError("The tuning needs at least one string.")
+            if len(tokens) > MAX_STRINGS:
+                raise ValueError(f"A tuning can have at most {MAX_STRINGS} strings.")
+            for token in tokens:
+                try:
+                    parse_pitch(token)
+                except ValueError:
+                    raise ValueError(f'"{token}" is not a note name. {_TUNING_HINT}') from None
 
     def to_dict(self) -> dict:
         """Plain dict for JSON."""
@@ -81,6 +115,7 @@ class InstrumentConfig:
 
     def build(self) -> Instrument:
         """The solver instrument; octave_shift is applied by the caller, not here."""
+        self.check()
         if self.preset is not None:
             if self.preset not in PRESETS:
                 raise ValueError(f"Unknown instrument: {self.preset}")

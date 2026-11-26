@@ -2,7 +2,7 @@
 
 Responsibilities: bind 127.0.0.1 only, check the per-run token and Host header on every
 ``/api/`` request, turn requests into ``Session`` calls and ``SessionError`` into 400
-replies. It decides nothing about music; every reply body comes from the session.
+replies (logged as one INFO line). It decides nothing about music; every reply body comes from the session.
 
 To add a command: write a ``_cmd_*`` method on ``_Handler`` that returns the JSON reply
 (a dict) and add one ``(method, path)`` entry to ``ROUTES``.
@@ -137,7 +137,9 @@ class _Handler(BaseHTTPRequestHandler):
                 if result is not None:  # downloads write their own reply
                     self._reply_json(200, result)
             elif self.command == "GET":
-                if path == "/" or path.lower().endswith(".html"):
+                # Decided on the decoded name, so "/index%2Ehtml" is checked like "/index.html".
+                name = self._static_name(path)
+                if name is not None and PurePosixPath(name).suffix.lower() == ".html":
                     self._check_host()  # the page holds the token: keep rebinding origins out
                 self._serve_static(path)
             else:
@@ -149,7 +151,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self.close_connection = True  # the unread body must not be parsed as a request
             self._reply_json(e.status, {"error": e.message})
         except SessionError as e:
-            log.warning("request failed: %s", e, exc_info=True)
+            # One line, no traceback: the session already logged a wrapped error with its own.
+            log.info("request failed: %s", e)
             self._reply_json(400, {"error": str(e)})
         except Exception:
             log.exception("unexpected error in %s %s", self.command, urlsplit(self.path).path)

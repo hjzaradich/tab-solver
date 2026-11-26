@@ -488,3 +488,21 @@ def test_main_selftest_without_webview(tmp_path):
     out = tmp_path / "result.json"
     assert app_main.main(["--window-selftest", str(out)]) == 1
     assert json.loads(out.read_text(encoding="utf-8")) == {"ok": False, "error": "pywebview is not installed"}
+
+
+# --- final fix wave, item L ---
+
+def test_session_error_in_the_bridge_is_one_info_line(session, window, caplog, tmp_path):
+    bad = tmp_path / "bad.musicxml"
+    bad.write_bytes(b"nope")
+    window.result = (str(bad),)
+    with caplog.at_level(logging.DEBUG, logger="tabapp"):
+        r = bridge_for(session, window).save_dialog("text")  # not wrapped: no traceback anywhere
+        r2 = bridge_for(session, window).open_dialog()       # wrapped: the session logs one
+    assert r == {"error": "Open a piece first."} and r2["error"].startswith("Cannot open bad.musicxml")
+    failed = [rec for rec in caplog.records if " failed: " in rec.getMessage()
+              and rec.name == "tabapp.desktop"]
+    assert [rec.getMessage() for rec in failed] == [
+        "save_dialog failed: Open a piece first.", f"open_dialog failed: {r2['error']}"]
+    assert all(rec.levelno == logging.INFO and not rec.exc_info for rec in failed)
+    assert sum(bool(rec.exc_info) for rec in caplog.records) == 1

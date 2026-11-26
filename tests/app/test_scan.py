@@ -292,3 +292,33 @@ def test_kill_tree_on_a_finished_process_is_harmless():
     proc.wait()
     kill_tree(proc)
     assert proc.returncode == 0
+
+
+# --- final fix wave, item G(2): the child never outlives an exception ---
+
+def test_exception_from_on_start_kills_the_scanner(tmp_path):
+    seen = []
+
+    def broken(proc):
+        seen.append(proc)
+        raise RuntimeError("on_start bug")
+
+    start = time.monotonic()
+    with pytest.raises(RuntimeError, match="on_start bug"):
+        run_scan(cmd(tmp_path / "slow.pdf", tmp_path / "o"), tmp_path / "o", on_start=broken)
+    assert time.monotonic() - start < 10
+    assert seen[0].poll() is not None  # killed, not left sleeping for 30 s
+
+
+def test_exception_during_the_wait_kills_the_scanner(tmp_path, monkeypatch):
+    seen = []
+
+    def interrupted_wait(self, timeout=None):
+        monkeypatch.undo()  # kill_tree's own wait must work
+        seen.append(self)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted_wait)
+    with pytest.raises(KeyboardInterrupt):
+        run_scan(cmd(tmp_path / "slow.pdf", tmp_path / "o"), tmp_path / "o")
+    assert seen[0].poll() is not None

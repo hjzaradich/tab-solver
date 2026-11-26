@@ -157,17 +157,23 @@ def run_scan(command: Sequence[str], out_dir: Path, *, timeout: float = 1800.0,
                     log.exception("scan output handler failed")
 
     reader = threading.Thread(target=read, name="scan-output", daemon=True)
-    reader.start()
     try:
+        reader.start()
         if on_start is not None:
             on_start(proc)
         proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_tree(proc)
         raise ScanError("The scanner took too long and was stopped.") from None
+    except BaseException:
+        # Whatever went wrong (a failing on_start, Ctrl+C, a bug), the scanner must not
+        # outlive this call: nobody else holds the process to stop it.
+        kill_tree(proc)
+        raise
     finally:
         # A surviving grandchild could keep the pipe open; never wait forever for it.
-        reader.join(timeout=5)
+        if reader.ident is not None:  # started
+            reader.join(timeout=5)
         if not reader.is_alive():
             proc.stdout.close()
     log.info("scanner exited with code %s", proc.returncode)

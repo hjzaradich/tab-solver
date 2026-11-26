@@ -240,10 +240,18 @@ def test_session_error_is_400(srv):
     assert (r.status, r.json) == (400, {"error": "Open a piece first."})
 
 
-def test_session_error_is_logged_with_traceback(srv, caplog):
-    with caplog.at_level(logging.WARNING, logger="tabapp"):
+def test_session_error_is_logged_once_with_one_traceback(srv, caplog):
+    # Item L: the session logs a wrapped error with its traceback; the server adds one
+    # INFO line without a second traceback.
+    with caplog.at_level(logging.DEBUG, logger="tabapp"):
         raw(srv, "POST", "/api/pin", {"note_id": 0, "string": 1, "fret": 0})
-    assert any(rec.exc_info for rec in caplog.records)
+        r = raw(srv, "POST", "/api/open?name=bad.musicxml", b"nope")
+    assert r.status == 400
+    failed = [rec for rec in caplog.records if rec.getMessage().startswith("request failed")]
+    assert [rec.getMessage() for rec in failed] == [
+        "request failed: Open a piece first.", f"request failed: {r.json['error']}"]
+    assert all(rec.levelno == logging.INFO and not rec.exc_info for rec in failed)
+    assert sum(bool(rec.exc_info) for rec in caplog.records) == 1  # the session's own
 
 
 def test_bad_json_is_400(srv):
@@ -513,3 +521,14 @@ def test_stop_is_quick(sess):
     t0 = time.perf_counter()
     s.stop()
     assert time.perf_counter() - t0 < 0.3
+
+
+@pytest.mark.parametrize("path", ["/index%2Ehtml", "/INDEX.HTML", "/index%2ehtml", "/%69ndex.html"])
+def test_html_host_check_uses_the_decoded_name(srv, path):
+    # Item I: any spelling that serves the page (and its token) needs a local Host.
+    assert raw(srv, "GET", path, token=None, headers={"Host": "evil.example"}).status == 403
+    r = raw(srv, "GET", path, token=None, headers={"Host": f"127.0.0.1:{srv.port}"})
+    if r.status == 200:  # a case-sensitive file system may not find INDEX.HTML at all
+        assert srv.token in r.body.decode("utf-8")
+    else:
+        assert r.status == 404

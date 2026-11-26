@@ -14,7 +14,7 @@ STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_audiveris.py"))]
 IDLE = {"state": "idle", "message": "", "file": ""}
 NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
-              "Install it, or choose its location in Scanner settings.")
+              "Install it, then try again. (Scanner… shows where Tab Solver looks.)")
 
 # The session copies every scan source to ".../input<suffix>", so the fake engine cannot see
 # the original name. The command is therefore built from the name the test last uploaded.
@@ -86,7 +86,8 @@ def test_scan_opens_result(scanning):
     v = scanning.view()
     assert v["scan"] == IDLE
     assert v["document"] == {"name": "page.pdf", "kind": "scan", "parts": v["document"]["parts"],
-                             "part": 0, "has_original": True, "original_kind": "pdf"}
+                             "part": 0, "has_original": True, "original_kind": "pdf",
+                             "revision": 1}
     assert v["document"]["parts"] == ["Guitar"]
     assert v["score"]["stats"]["notes"] == 15 and v["notices"] == []
     assert scanning.original_path().read_bytes() == b"%PDF-"
@@ -443,3 +444,117 @@ def test_configured_scanner_is_used(tmp_path):
 def test_wait_for_scan_without_a_scan(session):
     session.wait_for_scan(0)
     session.wait_for_scan()
+
+
+# --- final fix wave, item G: scan robustness ---
+
+def test_scan_after_close_is_refused_before_anything_is_written(scanning, tmp_path):
+    page = tmp_path / "page.pdf"
+    page.write_bytes(b"x")
+    scanning.close()
+    for attempt in (lambda: scanning.open_path(page), lambda: scanning.open_bytes("page.pdf", b"x")):
+        with pytest.raises(SessionError) as e:
+            attempt()
+        assert str(e.value) == "Tab Solver is closing."
+    assert not scanning._work_dir.exists()
+    assert scanning._scan_thread is None
+
+
+def _broken(*args, **kwargs):
+    raise OSError(13, "Access is denied")
+
+
+@pytest.mark.parametrize("where", ["command", "thread"])
+def test_scan_that_cannot_start_leaves_the_state_idle(scanning, monkeypatch, tmp_path, where):
+    if where == "command":
+        scanning._scan_command = _broken
+    else:
+        monkeypatch.setattr("tabapp.session.threading.Thread.start", _broken)
+    scanning.open_path(STUDY)
+    before = state(scanning.view())
+    with pytest.raises(SessionError) as e:
+        scanning.open_bytes("page.pdf", b"x")
+    assert str(e.value) == "The scanner could not be started: Access is denied"
+    assert scanning.scan_status() == IDLE
+    assert not (scanning._work_dir / "scan-1").exists()
+    assert state(scanning.view()) == before
+    monkeypatch.undo()
+    scanning._scan_command = lambda exe, src, out: [*FAKE, "-output", str(out), "--", "page" + src.suffix]
+    scanning.open_bytes("page.pdf", b"x")  # the next scan works
+    scanning.wait_for_scan(30)
+    assert scanning.view()["document"]["kind"] == "scan"
+
+
+def test_unexpected_error_while_loading_the_result_ends_in_error_state(scan, scanning, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("loader bug")
+
+    monkeypatch.setattr(scanning, "_load_music", broken)
+    scan("page.pdf")
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == {"state": "error", "file": "page.pdf",
+                                      "message": "The scan stopped because of an unexpected problem."}
+
+
+def test_late_output_from_an_old_scan_is_ignored(scanning, monkeypatch):
+    import threading
+
+    from tabapp.scan import ScanError
+
+    handlers, release = [], threading.Event()
+
+    def fake_run_scan(command, out_dir, *, on_output=None, on_start=None, **kw):
+        handlers.append(on_output)
+        if len(handlers) == 1:
+            raise ScanError("first scan failed")
+        release.wait(30)
+        raise ScanError("second scan stopped")
+
+    monkeypatch.setattr("tabapp.session.run_scan", fake_run_scan)
+    step = "INFO  [page]            StepMonitoring 98   | HEADS"
+    scanning.open_bytes("one.pdf", b"x")
+    scanning.wait_for_scan(30)
+    scanning.open_bytes("two.pdf", b"x")
+    try:
+        assert wait_until(lambda: len(handlers) == 2)
+        handlers[0](step)  # a late line from scan 1
+        assert scanning.scan_status() == {"state": "running", "message": "Reading the page…",
+                                          "file": "two.pdf"}
+        handlers[1](step)
+        assert scanning.scan_status()["message"] == "Reading the notes…"
+    finally:
+        release.set()
+        scanning.wait_for_scan(30)
+
+
+# --- final fix wave, item H: scan preview ---
+
+@pytest.mark.parametrize("suffix, kind", [
+    (".pdf", "pdf"), (".png", "image"), (".jpg", "image"), (".jpeg", "image"), (".bmp", "image"),
+    (".tif", "unsupported"), (".TIFF", "unsupported"),
+])
+def test_original_kind_by_suffix(scan, scanning, suffix, kind):
+    # WebView2/Chromium cannot draw TIFF in an <img>, so the page shows a sentence instead.
+    scan("page" + suffix)
+    scanning.wait_for_scan(30)
+    assert scanning.view()["document"]["original_kind"] == kind
+
+
+def test_revision_rises_with_every_loaded_document(scan, scanning, tmp_path):
+    revisions = []
+    for name in ("page.png", "page.png"):  # two scans with the same name are told apart
+        scan(name)
+        scanning.wait_for_scan(30)
+        revisions.append(scanning.view()["document"]["revision"])
+    revisions.append(scanning.open_path(STUDY)["document"]["revision"])
+    project = tmp_path / "p.tabproj"
+    name, data = scanning.export("project")
+    project.write_bytes(data)
+    revisions.append(scanning.open_path(project)["document"]["revision"])
+    assert revisions == [1, 2, 3, 4]
+    # Commands that do not load a document keep the revision.
+    assert scanning.pin(0, 2, 5)["document"]["revision"] == 4
+    assert scanning.set_instrument({"capo": 1})["document"]["revision"] == 4
+    with pytest.raises(SessionError):
+        scanning.open_bytes("bad.musicxml", b"nope")
+    assert scanning.view()["document"]["revision"] == 4

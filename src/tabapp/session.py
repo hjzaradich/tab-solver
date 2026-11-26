@@ -49,7 +49,8 @@ _CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
 
 _SCAN_IDLE = {"state": "idle", "message": "", "file": ""}
 _NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
-               "Install it, or choose its location in Scanner settings.")
+               "Install it, then try again. (Scanner… shows where Tab Solver looks.)")
+_SCAN_CRASHED = "The scan stopped because of an unexpected problem."
 
 
 class SessionError(Exception):
@@ -97,6 +98,8 @@ class Session:
             self._work_dir = Path(work_dir)
             self._work_dir.mkdir(parents=True, exist_ok=True)
         self._loaded: _Loaded | None = None
+        # Counts loaded documents (any kind), so the page can tell two files of one name apart.
+        self._revision = 0
         self._pins: Pins = {}
         self._notices: list[str] = []
         # Scan fields: see the comment at the top of "Scanning".
@@ -139,6 +142,11 @@ class Session:
         with self._lock:
             return dict(self._scan_state)
 
+    def add_notice(self, text: str) -> None:
+        """Queue a one-time message for the player; the next ``view()`` returns it (a toast)."""
+        with self._lock:
+            self._notices.append(text)
+
     def original_path(self) -> Path | None:
         """The session's copy of the scanned page the open document came from, if any."""
         with self._lock:
@@ -150,7 +158,7 @@ class Session:
         doc = self._loaded.doc
         return {"name": doc.name, "kind": doc.kind, "parts": list(self._loaded.parts),
                 "part": self._loaded.part, "has_original": doc.original is not None,
-                "original_kind": _original_kind(doc.original)}
+                "original_kind": _original_kind(doc.original), "revision": self._revision}
 
     def _score_view(self) -> dict | None:
         if self._loaded is None:
@@ -250,6 +258,7 @@ class Session:
             incoming.unlink(missing_ok=True)
             raise _wrapped(f"{error}the file could not be read.") from e
         self._loaded = _Loaded(doc, parts, part, score, solution, ms)
+        self._revision += 1
         self._pins = pins
         if project:
             self._cfg, self._inst = cfg, inst
@@ -311,7 +320,9 @@ class Session:
     # command never sees a half-loaded scan result.
 
     def _check_can_scan(self) -> None:
-        """Refuse a scan while another is running; called before anything is written."""
+        """Refuse a scan after close() or while another is running; called before anything is written."""
+        if self._closed:
+            raise SessionError("Tab Solver is closing.")
         if self._scan_state["state"] == "running":
             raise SessionError("A scan is already running.")
 
@@ -334,19 +345,35 @@ class Session:
         except OSError as e:
             shutil.rmtree(folder, ignore_errors=True)
             raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
-        # Built now, not in the thread, so the command reflects the moment of the request.
-        command = list(self._scan_command(exe, src, out_dir))
-        self._scan_count = n
-        self._scan_state = {"state": "running", "message": "Reading the page…", "file": name}
-        self._scan_thread = threading.Thread(target=self._scan_worker, args=(command, src, out_dir, name),
-                                             name=f"scan-{n}", daemon=True)
-        self._scan_thread.start()
+        def on_output(line: str) -> None:
+            # Bound to scan n: a late line from an older scan must not overwrite this one's text.
+            with self._lock:
+                if self._scan_count == n:
+                    self._scan_output(line)
+
+        previous = (self._scan_count, self._scan_state, self._scan_thread)
+        try:
+            # Built now, not in the thread, so the command reflects the moment of the request.
+            command = list(self._scan_command(exe, src, out_dir))
+            self._scan_count = n
+            self._scan_state = {"state": "running", "message": "Reading the page…", "file": name}
+            self._scan_thread = threading.Thread(
+                target=self._scan_worker, args=(command, src, out_dir, name, on_output),
+                name=f"scan-{n}", daemon=True)
+            self._scan_thread.start()
+        except Exception as e:
+            # Never leave the state stuck at "running" with no thread to finish it.
+            self._scan_count, self._scan_state, self._scan_thread = previous
+            shutil.rmtree(folder, ignore_errors=True)
+            reason = (e.strerror if isinstance(e, OSError) else None) or str(e) or type(e).__name__
+            raise _wrapped(f"The scanner could not be started: {reason}") from e
         log.info("scan started: %s", name)
 
-    def _scan_worker(self, command: list[str], src: Path, out_dir: Path, name: str) -> None:
+    def _scan_worker(self, command: list[str], src: Path, out_dir: Path, name: str,
+                     on_output: Callable[[str], None]) -> None:
         """The scan thread: run the scanner without the lock, then load its result under it."""
         try:
-            files = run_scan(command, out_dir, on_output=self._scan_output, on_start=self._scan_started)
+            files = run_scan(command, out_dir, on_output=on_output, on_start=self._scan_started)
         except Exception as e:
             with self._lock:
                 self._scan_proc = None
@@ -355,7 +382,7 @@ class Session:
                 if isinstance(e, ScanError):
                     message = str(e)
                 else:  # defensive: the thread must never die leaving the state "running"
-                    message = "The scan stopped because of an unexpected problem."
+                    message = _SCAN_CRASHED
                 log.exception("scan of %s failed", name)
                 self._scan_state = {"state": "error", "message": message, "file": name}
             return
@@ -368,6 +395,10 @@ class Session:
                                  error="The scanner's result could not be read: ")
             except SessionError as e:  # already logged with its traceback by _load_music
                 self._scan_state = {"state": "error", "message": str(e), "file": name}
+                return
+            except Exception:  # defensive, as above: never leave the state "running"
+                log.exception("loading the scan of %s failed", name)
+                self._scan_state = {"state": "error", "message": _SCAN_CRASHED, "file": name}
                 return
             if len(files) > 1:
                 self._notices.append(f"The scan contains {len(files)} movements. Showing the first.")
@@ -392,7 +423,7 @@ class Session:
                 self._scan_state = {**self._scan_state, "message": message}
 
     def wait_for_scan(self, timeout: float | None = None) -> None:
-        """Wait until the current scan (if any) has finished; for tests and ``--selftest``."""
+        """Wait until the current scan (if any) has finished; used by tests (the app itself polls)."""
         with self._lock:
             thread = self._scan_thread
         # Joined outside the lock: the scan thread needs the lock to finish.
@@ -629,11 +660,19 @@ def _initial_instrument(saved: dict | None) -> tuple[InstrumentConfig, Instrumen
     return cfg, cfg.build()
 
 
+# Scanned-page types the WebView (Chromium) cannot draw in an <img>.
+_UNPREVIEWABLE = (".tif", ".tiff")
+
+
 def _original_kind(original: Path | None) -> str | None:
-    """How the page shows the scanned page: "pdf" (in a frame), "image", or None without one."""
+    """How the page shows the scanned page: "pdf" (in a frame), "image", "unsupported"
+    (a sentence instead of a broken image), or None without one."""
     if original is None:
         return None
-    return "pdf" if original.suffix.lower() == ".pdf" else "image"
+    suffix = original.suffix.lower()
+    if suffix == ".pdf":
+        return "pdf"
+    return "unsupported" if suffix in _UNPREVIEWABLE else "image"
 
 
 def _check_pin_input(*values: object) -> None:

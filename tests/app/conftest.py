@@ -23,3 +23,11 @@ def _temp(tmp_path, monkeypatch):
 def _no_real_window(monkeypatch):
     """Safety net: no test may open a native window; tests that need the window path fake it."""
     monkeypatch.setattr("tabapp.__main__.webview_available", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_message_box(monkeypatch):
+    """Safety net: the "Click OK to quit" box would block a test forever; fail instead."""
+    def refuse():
+        raise AssertionError("a test tried to show the real quit message box")
+    monkeypatch.setattr("tabapp.__main__._quit_message_box", refuse)

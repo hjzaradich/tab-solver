@@ -74,7 +74,8 @@ def _contained(method: Callable) -> Callable:
         try:
             return method(self, *args, **kwargs)
         except SessionError as e:
-            log.warning("%s failed: %s", method.__name__, e, exc_info=True)
+            # One line, no traceback: the session already logged a wrapped error with its own.
+            log.info("%s failed: %s", method.__name__, e)
             return {"error": str(e)}
         except Exception:
             log.exception("unexpected error in bridge.%s", method.__name__)
