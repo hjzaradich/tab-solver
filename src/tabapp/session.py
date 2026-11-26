@@ -20,7 +20,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Callable, Mapping, Sequence
 
 from tabsolver.instrument import PRESETS, Instrument
 from tabsolver.musicxml import list_parts, read_score, to_plain_xml, write_tab
@@ -32,8 +32,8 @@ from tabapp import __version__
 from tabapp.instrument_config import InstrumentConfig, preset_list
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
-from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, audiveris_command, find_audiveris,
-                         kill_tree, progress_message, run_scan)
+from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanResult, audiveris_command,
+                         audiveris_export_command, find_audiveris, kill_tree, progress_message, transcribe)
 from tabapp.settings import Settings
 from tabapp.viewmodel import build_score_view
 
@@ -51,6 +51,9 @@ _SCAN_IDLE = {"state": "idle", "message": "", "file": ""}
 _NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
                "Install it, then try again. (Scanner… shows where Tab Solver looks.)")
 _SCAN_CRASHED = "The scan stopped because of an unexpected problem."
+# Audiveris works best with staff lines about 20 pixels apart; below 16 it misreads
+# clefs, keys and pitches often enough that the player should be warned.
+_SMALL_INTERLINE = 16
 
 
 class SessionError(Exception):
@@ -82,12 +85,15 @@ class Session:
     """The whole app state behind one lock. Every command returns the new ``view()``."""
 
     def __init__(self, settings: Settings | None = None, *, work_dir: Path | None = None,
-                 scan_command: Callable[[Path, Path, Path], list[str]] = audiveris_command) -> None:
+                 scan_command: Callable[[Path, Path, Path], list[str]] = audiveris_command,
+                 scan_export_command: Callable[[Path, Path, Path, Sequence[int]], list[str]]
+                 = audiveris_export_command) -> None:
         """Start from ``settings`` (default: ``Settings.load()``) with an empty document.
 
         ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
         opened files; ``close()`` removes it. ``scan_command(exe, src, out_dir)`` builds
-        the scanner's command line (tests swap in a fake engine).
+        the scanner's command line and ``scan_export_command(exe, book, out_dir, sheets)``
+        the salvage run's (tests swap in a fake engine for both).
         """
         self._lock = threading.RLock()
         self._settings = settings if settings is not None else Settings.load()
@@ -104,6 +110,7 @@ class Session:
         self._notices: list[str] = []
         # Scan fields: see the comment at the top of "Scanning".
         self._scan_command = scan_command
+        self._scan_export_command = scan_export_command
         self._scan_state: dict = dict(_SCAN_IDLE)
         self._scan_thread: threading.Thread | None = None
         self._scan_proc: subprocess.Popen | None = None
@@ -302,7 +309,11 @@ class Session:
     #   _scan_thread  set by _start_scan under the lock; read by wait_for_scan and close.
     #   _scan_proc    the running scanner, set by the scan thread (_scan_started) under
     #                 the lock as soon as the process exists, cleared under the lock when
-    #                 the scan ends; read by close() to kill it.
+    #                 the scan ends; read by close() to kill it. A scan may start two
+    #                 processes one after the other (``transcribe``'s salvage run); each
+    #                 replaces the last here. Between them it still names the finished
+    #                 first one, which close() kills harmlessly; the second then finds
+    #                 the session closed in _scan_started and is killed there.
     #   _scan_count   numbers the scan-<n> folders; only touched by _start_scan.
     #   _closed       set by close() under the lock; once set, the scan thread changes
     #                 nothing (it may be killed half-way, and the work dir is going away).
@@ -355,10 +366,15 @@ class Session:
         try:
             # Built now, not in the thread, so the command reflects the moment of the request.
             command = list(self._scan_command(exe, src, out_dir))
+            build_export = self._scan_export_command
+
+            def export_command(book: Path, sheets: Sequence[int]) -> list[str]:
+                return list(build_export(exe, book, out_dir, sheets))
+
             self._scan_count = n
             self._scan_state = {"state": "running", "message": "Reading the page…", "file": name}
             self._scan_thread = threading.Thread(
-                target=self._scan_worker, args=(command, src, out_dir, name, on_output),
+                target=self._scan_worker, args=(command, export_command, src, out_dir, name, on_output),
                 name=f"scan-{n}", daemon=True)
             self._scan_thread.start()
         except Exception as e:
@@ -369,11 +385,13 @@ class Session:
             raise _wrapped(f"The scanner could not be started: {reason}") from e
         log.info("scan started: %s", name)
 
-    def _scan_worker(self, command: list[str], src: Path, out_dir: Path, name: str,
-                     on_output: Callable[[str], None]) -> None:
+    def _scan_worker(self, command: list[str], export_command: Callable[[Path, Sequence[int]], list[str]],
+                     src: Path, out_dir: Path, name: str, on_output: Callable[[str], None]) -> None:
         """The scan thread: run the scanner without the lock, then load its result under it."""
         try:
-            files = run_scan(command, out_dir, on_output=on_output, on_start=self._scan_started)
+            result = transcribe(command, export_command, out_dir, on_output=on_output,
+                                on_start=self._scan_started)
+            files = result.files
         except Exception as e:
             with self._lock:
                 self._scan_proc = None
@@ -400,8 +418,7 @@ class Session:
                 log.exception("loading the scan of %s failed", name)
                 self._scan_state = {"state": "error", "message": _SCAN_CRASHED, "file": name}
                 return
-            if len(files) > 1:
-                self._notices.append(f"The scan contains {len(files)} movements. Showing the first.")
+            self._notices.extend(_scan_notices(result))
             self._scan_state = dict(_SCAN_IDLE)
             log.info("scan finished: %s", name)
 
@@ -646,6 +663,28 @@ class Session:
                 log.warning("the scan thread did not stop")
         with self._lock:
             shutil.rmtree(self._work_dir, ignore_errors=True)
+
+
+def _scan_notices(result: ScanResult) -> list[str]:
+    """The notices a finished scan adds, in the order the player should read them."""
+    notices = []
+    if len(result.files) > 1:
+        notices.append(f"The scan contains {len(result.files)} movements. Showing the first.")
+    skipped = len(result.skipped_sheets)
+    if skipped == 1:
+        notices.append("1 page had no readable music and was skipped.")
+    elif skipped > 1:
+        notices.append(f"{skipped} pages had no readable music and were skipped.")
+    interline = result.report.interline
+    if interline is not None and interline < _SMALL_INTERLINE:
+        notices.append(f"This picture is small: its staff lines are about {interline} pixels apart, and the "
+                       "scanner works best at 20 or more. Expect mistakes. Scan at 300 dpi, or photograph "
+                       "the page flat and closer.")
+    clefless = result.report.clefless_staves
+    if clefless > 0:
+        staves = "1 staff" if clefless == 1 else f"{clefless} staves"
+        notices.append(f"The scanner could not read the clef on {staves}, so some notes may be wrong.")
+    return notices
 
 
 def _initial_instrument(saved: dict | None) -> tuple[InstrumentConfig, Instrument]:

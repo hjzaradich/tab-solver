@@ -26,9 +26,15 @@ def scanning():
     """A session whose scanner is the fake engine; closing it kills any scan still running."""
     mode["stem"] = "page"
     s = Session(settings=Settings(audiveris_path=sys.executable),
-                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", mode["stem"] + src.suffix])
+                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", mode["stem"] + src.suffix],
+                scan_export_command=fake_export)
     yield s
     s.close()
+
+
+def fake_export(exe, book, out, sheets):
+    """The salvage run's command for the fake engine, shaped like ``audiveris_export_command``."""
+    return [*FAKE, "-batch", "-export", "-output", str(out), "-sheets", *map(str, sheets), "--", str(book)]
 
 
 @pytest.fixture
@@ -248,7 +254,7 @@ def test_unexpected_error_in_the_scan_thread_ends_in_error_state(scan, scanning,
     def broken(*args, **kwargs):
         raise RuntimeError("bug")
 
-    monkeypatch.setattr("tabapp.session.run_scan", broken)
+    monkeypatch.setattr("tabapp.scan.run_scan", broken)
     scan("page.pdf")
     scanning.wait_for_scan(30)
     assert scanning.scan_status() == {"state": "error", "file": "page.pdf",
@@ -510,7 +516,7 @@ def test_late_output_from_an_old_scan_is_ignored(scanning, monkeypatch):
         release.wait(30)
         raise ScanError("second scan stopped")
 
-    monkeypatch.setattr("tabapp.session.run_scan", fake_run_scan)
+    monkeypatch.setattr("tabapp.scan.run_scan", fake_run_scan)
     step = "INFO  [page]            StepMonitoring 98   | HEADS"
     scanning.open_bytes("one.pdf", b"x")
     scanning.wait_for_scan(30)
@@ -558,3 +564,76 @@ def test_revision_rises_with_every_loaded_document(scan, scanning, tmp_path):
     with pytest.raises(SessionError):
         scanning.open_bytes("bad.musicxml", b"nope")
     assert scanning.view()["document"]["revision"] == 4
+
+
+# --- Phone photos: the salvage pass and the quality notices ---
+
+SKIPPED_1 = "1 page had no readable music and was skipped."
+SMALL_11 = ("This picture is small: its staff lines are about 11 pixels apart, and the scanner works best "
+            "at 20 or more. Expect mistakes. Scan at 300 dpi, or photograph the page flat and closer.")
+CLEFS_3 = "The scanner could not read the clef on 3 staves, so some notes may be wrong."
+
+
+def test_scan_of_a_photo_with_a_hidden_preview_opens(scan, scanning):
+    scan("preview.jpg")
+    scanning.wait_for_scan(30)
+    v = scanning.view()
+    assert v["scan"] == IDLE
+    assert v["document"]["kind"] == "scan" and v["document"]["name"] == "preview.jpg"
+    assert v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == [SKIPPED_1, SMALL_11, CLEFS_3]
+    assert scanning.view()["notices"] == []
+
+
+def test_a_normal_scan_adds_no_quality_notices(scan, scanning):
+    scan("page.png")
+    scanning.wait_for_scan(30)
+    assert scanning.view()["notices"] == []
+
+
+def test_a_page_without_staff_lines_says_so(scan, scanning):
+    scan("nostaff.jpg")
+    scanning.wait_for_scan(30)
+    message = scanning.scan_status()["message"]
+    assert message.split("\n")[:2] == [
+        "The scanner did not find any music in this file.",
+        "It could not find staff lines: the picture may be too small, blurred or tilted."]
+    assert "java." not in message and "\nat " not in message
+
+
+def report(**kw):
+    from tabapp.scan import ScanReport
+    return ScanReport(**{"sheets": None, "invalid_sheets": (), "interline": None, "clefless_staves": 0, **kw})
+
+
+@pytest.mark.parametrize("files, rep, skipped, expected", [
+    (1, report(), (), []),
+    (1, report(interline=16), (), []),  # 16 and more is big enough
+    (1, report(interline=15), (), [
+        "This picture is small: its staff lines are about 15 pixels apart, and the scanner works best "
+        "at 20 or more. Expect mistakes. Scan at 300 dpi, or photograph the page flat and closer."]),
+    (1, report(clefless_staves=1), (), ["The scanner could not read the clef on 1 staff, so some notes may be wrong."]),
+    (1, report(), (2,), [SKIPPED_1]),
+    (2, report(sheets=5, invalid_sheets=(1, 4), interline=11, clefless_staves=3), (1, 4), [
+        "The scan contains 2 movements. Showing the first.",
+        "2 pages had no readable music and were skipped.", SMALL_11, CLEFS_3]),
+])
+def test_scan_notices(files, rep, skipped, expected):
+    from tabapp.scan import ScanResult
+    from tabapp.session import _scan_notices
+    result = ScanResult([Path(f"m{n}.mxl") for n in range(files)], rep, skipped)
+    assert _scan_notices(result) == expected
+
+
+def test_close_during_the_salvage_pass_kills_it(tmp_path):
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    s = Session(settings=Settings(audiveris_path=sys.executable),
+                scan_command=lambda exe, src, out: [*FAKE, "-output", str(out), "--", "preview" + src.suffix],
+                scan_export_command=lambda exe, book, out, sheets: sleeper)
+    s.open_bytes("photo.jpg", b"x")
+    assert wait_until(lambda: s._scan_proc is not None and s._scan_proc.args == sleeper)
+    proc, thread = s._scan_proc, s._scan_thread
+    start = time.monotonic()
+    s.close()
+    assert time.monotonic() - start < 10
+    assert proc.poll() is not None and not thread.is_alive()
