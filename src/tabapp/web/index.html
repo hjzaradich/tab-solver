@@ -63,6 +63,16 @@
   <span><strong id="scan-file"></strong> <span id="scan-message" class="muted"></span></span>
 </div>
 
+<section id="external-banner" class="scan-banner external-banner" aria-label="MuseScore" hidden>
+  <span id="external-spinner" class="spinner" aria-hidden="true"></span>
+  <span id="external-message" class="external-message" role="status"></span>
+  <span class="external-actions">
+    <span id="external-waiting" class="external-waiting" role="status" hidden><span class="dot is-waiting" aria-hidden="true"></span>Saved changes are waiting.</span>
+    <button type="button" id="external-load" class="button primary">Load changes</button>
+    <button type="button" id="external-done" class="button">Done</button>
+  </span>
+</section>
+
 <section id="scan-error" class="scan-error" role="alert" aria-labelledby="scan-error-title" hidden>
   <div class="scan-error-head">
     <h2 id="scan-error-title">The scan did not work</h2>
@@ -130,7 +140,7 @@
     <button type="button" id="clear-pins" class="button wide" hidden></button>
     <section id="music-panel" class="music-panel" aria-labelledby="music-heading" hidden>
       <h2 id="music-heading" class="panel-heading">Music</h2>
-      <div class="form">
+      <div id="music-form" class="form">
         <label class="field">
           <span class="field-label">Clef</span>
           <select id="clef-select" name="clef"></select>
@@ -144,6 +154,9 @@
         <button type="button" id="undo-button" class="button" aria-keyshortcuts="Control+Z">Undo</button>
         <button type="button" id="redo-button" class="button" aria-keyshortcuts="Control+Y">Redo</button>
         <span id="edit-count" class="edit-count muted"></span>
+      </div>
+      <div class="external-row">
+        <button type="button" id="musescore-button" class="button" disabled>Edit in MuseScore…</button>
       </div>
     </section>
     <div class="panel-foot">
@@ -239,6 +252,19 @@
   <div class="dialog-actions">
     <button type="button" id="scanner-choose" class="button" hidden>Choose location…</button>
     <button type="button" id="scanner-close" class="button">Close</button>
+  </div>
+</div>
+
+<div id="musescore-dialog" class="dialog" role="dialog" aria-modal="false" aria-labelledby="musescore-title" hidden>
+  <h2 id="musescore-title" class="dialog-title">MuseScore</h2>
+  <p class="scanner-status"><span id="musescore-dot" class="dot" aria-hidden="true"></span><span id="musescore-found"></span></p>
+  <p id="musescore-path" class="scanner-path"></p>
+  <p class="help">For changes the built-in tools cannot make (rhythm, missing notes, bar lines), Tab Solver can open the piece in the free program MuseScore Studio. Install it once and Tab Solver finds it by itself.</p>
+  <p id="musescore-link-line"><a id="musescore-link" class="link" target="_blank" rel="noopener">Get MuseScore</a></p>
+  <p id="musescore-desktop-only" class="help">To choose a different location, use the desktop app.</p>
+  <div class="dialog-actions">
+    <button type="button" id="musescore-choose" class="button" hidden>Choose location…</button>
+    <button type="button" id="musescore-close" class="button">Close</button>
   </div>
 </div>
 

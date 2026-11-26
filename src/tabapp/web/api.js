@@ -54,6 +54,11 @@ export function scanStatus() {
   return request("GET", "/api/scan");
 }
 
+/** The MuseScore hand-off alone ({state, changed, message}), for polling while it is open. */
+export function externalStatus() {
+  return request("GET", "/api/external");
+}
+
 // Downloads are fetched through a link, which cannot carry a header, so the token
 // travels in the query string (the server accepts that on these two routes only).
 

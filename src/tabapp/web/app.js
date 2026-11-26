@@ -5,17 +5,18 @@
 //   * The server decides everything shown; this file only formats what the view says.
 //   * render(view) is the one function that redraws the page from a view. Only
 //     transient things change the screen outside it: the note popover, the export
-//     menu, the scanner dialog, toasts, the busy indicator and the drop hint.
+//     menu, the scanner and MuseScore dialogs, toasts, the busy indicator, the drop
+//     hint, and the scan and MuseScore banners between two views (from polling).
 //   * Commands run one at a time (a queue). Each returns a new view, which replaces
 //     the old one and is rendered. A failed command keeps the old view and shows
 //     the server's message in a toast that stays until dismissed.
 //   * Text from the view (file names, messages) only ever goes into textContent.
 //
 // Sections: elements · state · commands · render · tab and popover · corrections ·
-// problems · scanning · scanner dialog · export menu · opening files · toasts ·
-// instrument form · panels · wiring · start.
+// problems · scanning · scanner dialog · editing in MuseScore · export menu · opening
+// files · toasts · instrument form · panels · wiring · start.
 
-import { bridge, exportUrl, getState, originalUrl, post, scanStatus, uploadFile } from "./api.js";
+import { bridge, exportUrl, externalStatus, getState, originalUrl, post, scanStatus, uploadFile } from "./api.js";
 import { findMoment, findNote, findNoteMarks, renderTab } from "./tabview.js";
 
 // ---------------------------------------------------------------- elements
@@ -41,6 +42,12 @@ const els = {
   scanErrorLead: byId("scan-error-lead"),
   scanErrorText: byId("scan-error-text"),
   scanErrorDismiss: byId("scan-error-dismiss"),
+  externalBanner: byId("external-banner"),
+  externalSpinner: byId("external-spinner"),
+  externalMessage: byId("external-message"),
+  externalWaiting: byId("external-waiting"),
+  externalLoad: byId("external-load"),
+  externalDone: byId("external-done"),
   workspace: byId("workspace"),
   instrumentPanel: byId("instrument-panel"),
   form: byId("instrument-form"),
@@ -55,6 +62,8 @@ const els = {
   part: byId("part"),
   clearPins: byId("clear-pins"),
   musicPanel: byId("music-panel"),
+  musicForm: byId("music-form"),
+  musescoreButton: byId("musescore-button"),
   clefSelect: byId("clef-select"),
   keySelect: byId("key-select"),
   undoButton: byId("undo-button"),
@@ -100,6 +109,15 @@ const els = {
   scannerChoose: byId("scanner-choose"),
   scannerDesktopOnly: byId("scanner-desktop-only"),
   scannerClose: byId("scanner-close"),
+  musescoreDialog: byId("musescore-dialog"),
+  musescoreDot: byId("musescore-dot"),
+  musescoreFound: byId("musescore-found"),
+  musescorePath: byId("musescore-path"),
+  musescoreLink: byId("musescore-link"),
+  musescoreLinkLine: byId("musescore-link-line"),
+  musescoreChoose: byId("musescore-choose"),
+  musescoreDesktopOnly: byId("musescore-desktop-only"),
+  musescoreClose: byId("musescore-close"),
   toasts: byId("toasts"),
   dropHint: byId("drop-hint"),
   fileInput: byId("file-input"),
@@ -127,12 +145,16 @@ let originalKey = "";          // document.revision the original panel currently
 let scanTimer = null;          // polls the scan while it runs
 let scanRefreshing = false;    // the full view is being fetched after a scan ended
 let dismissedScanError = "";   // the scan error the player closed
+let externalPolling = false;   // the MuseScore hand-off is being followed
+let externalTimer = null;      // the one timer of that polling (a chain of timeouts)
 let focusBeforeBusy = null;    // where focus was when controls were disabled
 let lastTabWidth = 0;          // the width the tab was last wrapped to
 
 const BUSY_DELAY_MS = 150;     // fast commands never flash the busy indicator
 const NOTICE_MS = 6000;
 const SCAN_POLL_MS = 1000;
+const EXTERNAL_POLL_MS = 2000;
+const EXTERNAL_FIRST_POLL_MS = 300; // soon after "Edit in MuseScore…", to show "Opening…"
 const NARROW = window.matchMedia("(max-width: 1099px)");
 const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)");
 
@@ -200,7 +222,7 @@ const FIX_BUTTONS = [els.fixUp, els.fixDown, els.fixOctaveUp, els.fixOctaveDown,
   els.fixNatural, els.fixNone, els.fixAddAbove, els.fixAddBelow, els.fixDelete];
 const ACCIDENTAL_BUTTONS = [els.fixSharp, els.fixFlat, els.fixNatural, els.fixNone];
 const BUSY_BUTTONS = [els.openButton, els.exportButton, els.emptyOpen, els.sampleButton,
-  els.clearPins, els.popoverUnpin, ...FIX_BUTTONS];
+  els.clearPins, els.popoverUnpin, els.musescoreButton, els.externalLoad, els.externalDone, ...FIX_BUTTONS];
 
 /** Enable or disable the controls from the busy state and the view (custom tuning, history). */
 function syncDisabled() {
@@ -241,6 +263,8 @@ function applyView(next) {
   render(view);
   for (const notice of next.notices || []) showToast(notice, "info");
   if (next.scan && next.scan.state === "running") startScanPolling();
+  if (next.external && next.external.state !== "idle") startExternalPolling(EXTERNAL_POLL_MS);
+  else stopExternalPolling();
 }
 
 // ---------------------------------------------------------------- render
@@ -255,7 +279,9 @@ function render(v) {
   renderProblems(v);
   renderStatus(v);
   renderScan(v.scan);
+  renderExternal(v.external);
   if (!els.scannerDialog.hidden) fillScannerDialog(v);
+  if (!els.musescoreDialog.hidden) fillMuseScoreDialog(v);
   refreshPopover();
 }
 
@@ -318,10 +344,15 @@ function fillPartOptions(parts) {
   els.part.replaceChildren(...parts.map((name, i) => new Option(name || `Part ${i + 1}`, String(i))));
 }
 
-/** The Music section: clef and key signature as the view says, undo/redo and the count. */
+/**
+ * The Music section, shown with a document: clef and key signature as the view says (only
+ * when the piece can be corrected here), undo/redo and the count, and Edit in MuseScore.
+ */
 function renderMusic(v) {
   const notation = v.document && v.score ? v.score.notation : null;
-  els.musicPanel.hidden = notation === null;
+  els.musicPanel.hidden = !v.document;
+  els.musicForm.hidden = notation === null;
+  els.musescoreButton.disabled = !v.document;
   if (notation !== null) {
     fillChoices(els.clefSelect, notation.clef_choices.map((c) => [c.id, c.label]), notation.clef_choice);
     fillChoices(els.keySelect, notation.key_choices.map((c) => [String(c.fifths), c.label]), String(notation.key));
@@ -853,10 +884,7 @@ function fillScannerDialog(v) {
   els.scannerPath.textContent = scanner.path || (scanner.found ? "Found automatically" : "");
   els.scannerPath.hidden = !els.scannerPath.textContent;
   els.scannerPath.classList.toggle("is-path", Boolean(scanner.path));
-  const url = httpsUrl(scanner.download_url);
-  els.scannerLinkLine.hidden = url === null;
-  if (url !== null) els.scannerLink.href = url;
-  else els.scannerLink.removeAttribute("href");
+  setDownloadLink(els.scannerLinkLine, els.scannerLink, scanner.download_url);
   const hasBridge = bridge() !== null;
   els.scannerChoose.hidden = !hasBridge;
   els.scannerDesktopOnly.hidden = hasBridge;
@@ -866,6 +894,14 @@ function chooseScanner() {
   const api = bridge();
   if (!api) return;
   runCommand(async () => bridgeView(await api.choose_scanner()));
+}
+
+/** Fill a program dialog's "Get …" link from the view: https only, else no link at all. */
+function setDownloadLink(line, link, value) {
+  const url = httpsUrl(value);
+  line.hidden = url === null;
+  if (url !== null) link.href = url;
+  else link.removeAttribute("href");
 }
 
 /** `value` if it is an https URL, else null (the link is then not shown at all). */
@@ -880,7 +916,7 @@ function httpsUrl(value) {
 /** In the desktop window, links open in the player's browser through the bridge. */
 function openDownloadLink(event) {
   const api = bridge();
-  const url = httpsUrl(els.scannerLink.getAttribute("href"));
+  const url = httpsUrl(event.currentTarget.getAttribute("href"));
   // Without a usable bridge method the browser follows the link itself (new tab).
   if (!api || typeof api.open_external !== "function" || url === null) return;
   let pending;
@@ -893,6 +929,122 @@ function openDownloadLink(event) {
   Promise.resolve(pending).then((result) => {
     if (result && typeof result.error === "string") showToast(result.error, "error");
   }, (error) => showToast(error.message || String(error), "error"));
+}
+
+// ---------------------------------------------------------------- editing in MuseScore
+
+/** The MuseScore banner for `external` ({state, changed, message, ...}); hidden while idle. */
+function renderExternal(external) {
+  const active = Boolean(external) && external.state !== "idle";
+  els.externalBanner.hidden = !active;
+  if (!active) return;
+  const open = external.state === "open";
+  els.externalMessage.textContent = external.message;
+  els.externalSpinner.hidden = open;
+  els.externalLoad.hidden = !open;
+  els.externalDone.hidden = !open;
+  els.externalWaiting.hidden = !(open && external.changed);
+}
+
+/** Edit in MuseScore…: start the hand-off, or explain where to get MuseScore when it is missing. */
+function editInMuseScore() {
+  if (!view || !view.document || isBusy()) return;
+  if (!view.external.found) {
+    openMuseScoreDialog();
+    return;
+  }
+  closePopover(false);
+  runCommand(() => {
+    // The conversion takes seconds; polling meanwhile shows the server's "Opening…" banner.
+    startExternalPolling(EXTERNAL_FIRST_POLL_MS);
+    return post("/api/external/start");
+  });
+}
+
+function loadExternalChanges() {
+  if (!view || isBusy()) return;
+  closePopover(false); // note ids may all change
+  runCommand(() => post("/api/external/load"));
+}
+
+function endExternalEdit() {
+  if (!view || isBusy()) return;
+  runCommand(() => post("/api/external/end"));
+}
+
+/**
+ * Follow the hand-off with GET /api/external while it is not idle: one timer (a chain of
+ * timeouts, so a slow reply never overlaps the next poll), stopped when the state is
+ * idle and when the page goes away; a failed fetch is retried quietly on the next tick.
+ */
+function startExternalPolling(delay) {
+  if (externalPolling) return;
+  externalPolling = true;
+  scheduleExternalPoll(delay);
+}
+
+function scheduleExternalPoll(delay) {
+  clearTimeout(externalTimer);
+  externalTimer = setTimeout(pollExternal, delay);
+}
+
+function stopExternalPolling() {
+  externalPolling = false;
+  clearTimeout(externalTimer);
+  externalTimer = null;
+}
+
+async function pollExternal() {
+  externalTimer = null;
+  let status = null;
+  try {
+    status = await externalStatus();
+  } catch {
+    status = null; // retried on the next tick
+  }
+  if (!externalPolling) return; // stopped while waiting
+  if (status && view) {
+    // The status is the newest word on the hand-off; the rest of the view is unchanged.
+    view.external = { ...view.external, ...status };
+    renderExternal(view.external);
+    if (status.state === "idle") {
+      stopExternalPolling();
+      return;
+    }
+  }
+  scheduleExternalPoll(EXTERNAL_POLL_MS);
+}
+
+function openMuseScoreDialog() {
+  closePopover(false);
+  els.musescoreDialog.hidden = false;
+  fillMuseScoreDialog(view);
+  els.musescoreClose.focus();
+}
+
+function closeMuseScoreDialog() {
+  if (els.musescoreDialog.hidden) return;
+  els.musescoreDialog.hidden = true;
+  els.musescoreButton.focus();
+}
+
+function fillMuseScoreDialog(v) {
+  const external = v.external;
+  els.musescoreDot.classList.toggle("is-found", external.found);
+  els.musescoreFound.textContent = external.found ? "MuseScore found" : "MuseScore not found";
+  els.musescorePath.textContent = external.path || (external.found ? "Found automatically" : "");
+  els.musescorePath.hidden = !els.musescorePath.textContent;
+  els.musescorePath.classList.toggle("is-path", Boolean(external.path));
+  setDownloadLink(els.musescoreLinkLine, els.musescoreLink, external.download_url);
+  const hasBridge = bridge() !== null;
+  els.musescoreChoose.hidden = !hasBridge;
+  els.musescoreDesktopOnly.hidden = hasBridge;
+}
+
+function chooseMuseScore() {
+  const api = bridge();
+  if (!api) return;
+  runCommand(async () => bridgeView(await api.choose_musescore()));
 }
 
 // ---------------------------------------------------------------- export menu
@@ -1119,6 +1271,8 @@ function onEscape() {
     closeExportMenu(true);
   } else if (!els.scannerDialog.hidden) {
     closeScannerDialog();
+  } else if (!els.musescoreDialog.hidden) {
+    closeMuseScoreDialog();
   } else if (document.body.classList.contains("show-instrument")) {
     setDrawer(null);
     els.instrumentToggle.focus();
@@ -1189,6 +1343,18 @@ function wire() {
   els.scannerClose.addEventListener("click", closeScannerDialog);
   els.scannerChoose.addEventListener("click", chooseScanner);
   els.scannerLink.addEventListener("click", openDownloadLink);
+
+  els.musescoreButton.addEventListener("click", editInMuseScore);
+  els.musescoreClose.addEventListener("click", closeMuseScoreDialog);
+  els.musescoreChoose.addEventListener("click", chooseMuseScore);
+  els.musescoreLink.addEventListener("click", openDownloadLink);
+  els.externalLoad.addEventListener("click", loadExternalChanges);
+  els.externalDone.addEventListener("click", endExternalEdit);
+  // No polling outlives the page (a reload starts it again from the first view).
+  window.addEventListener("pagehide", () => {
+    stopExternalPolling();
+    stopScanPolling();
+  });
 
   els.scanErrorDismiss.addEventListener("click", () => {
     dismissedScanError = els.scanError.dataset.key || "";

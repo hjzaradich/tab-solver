@@ -11,7 +11,8 @@ from tabapp.resources import web_dir
 PAGE_FILES = ("index.html", "style.css", "api.js", "tabview.js", "notationview.js", "app.js")
 REQUIRED_IDS = ("open-button", "sample-button", "export-menu", "instrument-form", "tab", "flags",
                 "status", "scan-overlay", "note-popover", "original-panel", "notation-toggle",
-                "music-panel", "clef-select", "key-select", "undo-button", "redo-button", "fix-note")
+                "music-panel", "clef-select", "key-select", "undo-button", "redo-button", "fix-note",
+                "musescore-button", "musescore-dialog", "external-banner")
 JS_FILES = ("api.js", "tabview.js", "notationview.js", "app.js")
 URL = re.compile(r"https?://[^\s\"'<>)]+")
 # Building markup from strings would let a file name or message from a user's file run as HTML.
@@ -226,3 +227,33 @@ def test_page_sends_the_display_command():
     app = _text("app.js")
     assert re.search(r'post\("/api/display",\s*\{\s*show_notation:', app)
     assert "showNotation:" in app and "display.show_notation" in app
+
+
+# --- Edit in MuseScore ---
+
+def test_musescore_controls():
+    html = _text("index.html")
+    music = _section(html, "music-panel")
+    button = re.search(r'<button\b[^>]*\bid="musescore-button"[^>]*>([^<]*)</button>', music)
+    assert button and button.group(1) == "Edit in MuseScore…"
+    dialog = _section(html, "musescore-dialog")
+    assert 'role="dialog"' in html[html.index('id="musescore-dialog"') - 80:html.index('id="musescore-dialog"') + 200]
+    assert ">MuseScore<" in dialog and ">Get MuseScore<" in dialog and ">Choose location…<" in dialog
+    assert ("For changes the built-in tools cannot make (rhythm, missing notes, bar lines), Tab Solver can "
+            "open the piece in the free program MuseScore Studio. Install it once and Tab Solver finds it "
+            "by itself.") in dialog
+    assert "To choose a different location, use the desktop app." in dialog
+    banner = _section(html, "external-banner")
+    assert ">Load changes<" in banner and ">Done<" in banner and "Saved changes are waiting." in banner
+
+
+def test_page_sends_the_musescore_commands():
+    app = _text("app.js")
+    for route in ('post("/api/external/start")', 'post("/api/external/load")', 'post("/api/external/end")'):
+        assert route in app, route
+    assert 'request("GET", "/api/external")' in _text("api.js")
+    # The banner text, the state and whether MuseScore was found all come from the view.
+    for word in ("external.message", "external.changed", "external.found", "external.download_url",
+                 "choose_musescore", '"pagehide"'):
+        assert word in app, word
+    assert "MuseScore not found" in app
