@@ -24,6 +24,7 @@ Tab Solver is two Python packages and one web page:
                          │                     ├──► instrument_config.py                  │
                          │                     ├──► project.py          .tabproj files    │
                          │                     ├──► scan.py ──► Audiveris.exe (separate)  │
+                         │                     ├──► musescore.py ──► MuseScore4.exe (sep.) │
                          │                     ├──► settings.py         settings.json     │
                          │                     └──► resources.py        web/, samples/    │
                          │ __main__.py: start-up, browser/window mode, self-tests         │
@@ -58,17 +59,18 @@ Tab Solver is two Python packages and one web page:
 
 | Module | Responsibility |
 | --- | --- |
-| `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, corrections with undo/redo (`edit`, `undo`, `redo`), exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
+| `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, corrections with undo/redo (`edit`, `undo`, `redo`), the MuseScore hand-off (`start_external_edit`, `external_status`, `load_external_edit`, `end_external_edit`), exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
 | `src/tabapp/corrections.py` | `parse_correction`: checks a correction request (`{"op": ...}`) and returns a `Correction` (which `musicxml_edit` function, its arguments, the log line, which note the page keeps selected). Pure. |
 | `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution (+ the notation data) into the `score` part of the view (labels, moments, flags, titles, stats, hints, notehead data, extra rest/tie columns, signatures per measure). Pure function. |
 | `src/tabapp/notation.py` | `build_notation`: every drawing decision for the sheet music from a `Notation` (clef and its label, key-signature positions, staff positions, heads, stems and chord stems, flags, dots, accidentals, ties, rest rows, key/time per measure); `notation_layout` lays it onto the moments; the correction choices (`KEY_CHOICES` and their labels, `CLEFS`/`CLEF_CHOICES`, `clef_choice`). Pure functions, no I/O. |
 | `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation with player sentences (`check()`, called by `from_dict` and `build`; limits `FRETS_RANGE`, `REACH_RANGE`, `OCTAVE_RANGE`, `MAX_STRINGS`), `build()` to a solver `Instrument` (a custom tuning reads like a guitar); `PRESET_LABELS`, `preset_list()`. |
 | `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
 | `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `audiveris_export_command`, `run_scan` (one run, with time limit), `transcribe` (a run plus the salvage run), `read_scan_output` (`ScanReport`), `kill_tree`, `progress_message`. Knows nothing about the session. |
+| `src/tabapp/musescore.py` | MuseScore Studio for the "Edit in MuseScore" hand-off: `find_musescore`, `convert_command` / `open_command`, `convert` (headless, time limit, process tree killed on timeout; success = exit 0 and a non-empty file), `launch` (the window, detached), `MUSESCORE_URL`. Knows nothing about the session. |
 | `src/tabapp/server.py` | Local HTTP server: static page, JSON API (`ROUTES`), token and Host checks, `SessionError` → 400. |
-| `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose scanner, open the Audiveris page), `window_selftest`. The only module that imports `webview`, and only inside functions. |
+| `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose the scanner or MuseScore, open the Audiveris or MuseScore download page), `window_selftest`. The only module that imports `webview`, and only inside functions. |
 | `src/tabapp/__main__.py` | `python -m tabapp`: `parse_args`, `start_app`, window or browser mode, `--selftest`, `--window-selftest`. |
-| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner path, last instrument, `show_notation`). |
+| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner and MuseScore paths, last instrument, `show_notation`). |
 | `src/tabapp/applog.py` | `setup_logging`: one rotating `logs/app.log`. |
 | `src/tabapp/resources.py` | Paths of the files shipped in the package (`web_dir()`, `sample_path()`), also in the frozen build. |
 | `src/tabapp/web/index.html` | The page skeleton. Holds `{{TOKEN}}`, replaced by the server. |
@@ -172,6 +174,27 @@ number; the head is a button with the fret number's handler and label.
 Undo and redo (`POST /api/undo`, `/api/redo`, Ctrl+Z / Ctrl+Y) write the snapshot's file text
 to `incoming.musicxml` and go through the same `_swap_in`.
 
+### Editing in MuseScore
+
+For what the corrector cannot do (rhythm, notes where nothing sounds, bar lines).
+
+| Step | Thread | Where |
+| --- | --- | --- |
+| Click **Edit in MuseScore…** (Music section) | browser main thread | `editInMuseScore` in `app.js`: `external.found` false → the MuseScore dialog; else `runCommand` starts polling (first poll after 300 ms) and sends `POST /api/external/start` |
+| Prepare | HTTP thread, **lock held** | `Session.start_external_edit`: refuse after `close()`, without a document, without MuseScore (`find_musescore`); copy `source.musicxml` to `work_dir/musescore-N/start.musicxml`; build both commands; `_ext_state = "starting"`, `_external` = a new `_External` |
+| Convert | HTTP thread, **lock not held** | `_external_convert` → `musescore.convert([MuseScore4.exe, -o, "Tab Solver edit.mscz", start.musicxml])` (5–7 s; the process is registered so `close()` can kill it). Meanwhile every other command works and `GET /api/external` says `starting`: the page shows `Opening the piece in MuseScore…` |
+| Open the window | HTTP thread, **lock held** | only if the same `_External` is still current: remember the file's modification time (`seen`), `musescore.launch([MuseScore4.exe, "Tab Solver edit.mscz"])` (detached), `state = "open"`, log `MuseScore opened on the piece (process N)` |
+| The player edits and presses Ctrl+S in MuseScore | MuseScore | the `.mscz` is saved in place (it is a native MuseScore file, so there is no save dialog) |
+| Notice the save | browser main thread, every 2 s | `pollExternal` → `GET /api/external` → `external_status()`: `changed` = the file's time differs from `seen` → `Saved changes are waiting.` next to **Load changes** |
+| Click **Load changes** | HTTP thread | `load_external_edit`: refuse when not open or nothing changed; with the lock released convert the `.mscz` to `back-K.musicxml`; with the lock again `to_plain_xml` → `incoming.musicxml` → `_swap_in` (as a correction: all-or-nothing, the old file and pins on the undo stack, redo cleared, `revision` + 1) with no pins; the notice; `seen` = the time read before converting |
+| Undo | | Ctrl+Z / **Undo** restores the music and pins from before the load, like any correction |
+| Click **Done** | HTTP thread | `end_external_edit`: `state = "idle"`, the file is forgotten (the folder stays until `close()`); MuseScore is not touched |
+
+Opening another piece ends the hand-off (`_load_music` → `_end_external`). `close()` kills
+running conversions but never MuseScore's window, and does not wait for it. A start, load
+or end from a second client while a conversion runs is safe: the result is used only when
+the `_External` it belongs to is still current, and a second load is refused.
+
 ### Scanning a PDF
 
 | Step | Thread | Where |
@@ -215,21 +238,23 @@ browser the menu sets a hidden link to `GET /api/export?format=…&token=…` an
 | pywebview workers | `Bridge` methods | Native dialogs block only that worker |
 | `scan-N` | `Session._scan_worker` | One at a time; daemon |
 | `scan-output` | drains the scanner's stdout | Must read to the end, or the scanner blocks on a full pipe |
+| HTTP or bridge thread, lock released | a MuseScore conversion (`Session._external_convert`) | 5–7 s; see [Editing in MuseScore](#editing-in-musescore) |
 
 **The lock.** `Session._lock` is an `RLock` (re-entrant because `open_bytes` calls
 `open_path`, which calls `view`). Every public `Session` method holds it for its whole
 run, so commands from the HTTP threads and the bridge never interleave. The scan thread
 takes it only for short updates and for loading the result, never while Audiveris runs.
-`close()` and `wait_for_scan()` join the scan thread outside the lock.
+`close()` and `wait_for_scan()` join the scan thread outside the lock. The MuseScore
+commands release the lock while MuseScore converts and take it again to use the result.
 
 ## Where state lives
 
 | State | Place | Lifetime |
 | --- | --- | --- |
-| Open document, solution, pins, notices, scan state | `Session` fields (`_loaded`, `_pins`, `_notices`, `_scan_state`) | One run |
+| Open document, solution, pins, notices, scan state, MuseScore hand-off | `Session` fields (`_loaded`, `_pins`, `_notices`, `_scan_state`, `_ext_state`, `_external`) | One run |
 | Correction history (file text and pins before each correction) | `Session._undo`, `_redo` (at most 50) | Until another document opens or the part changes |
-| Session work folder | `%TEMP%\tabsolver-XXXX\` (`source.musicxml`, `scan-N\`, `upload\`) | Removed by `Session.close()` |
-| Settings (scanner path, last instrument, show sheet music) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
+| Session work folder | `%TEMP%\tabsolver-XXXX\` (`source.musicxml`, `scan-N\`, `upload\`, `musescore-N\`) | Removed by `Session.close()` |
+| Settings (scanner and MuseScore paths, last instrument, show sheet music) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
 | Log | `%APPDATA%\TabSolver\logs\app.log` (1 MB, 3 old copies) | Kept |
 | Token, port | `AppServer` | One run |
 | Page state (popover, open panels, busy) | variables at the top of `app.js` | Until the page reloads; the server state is the truth |

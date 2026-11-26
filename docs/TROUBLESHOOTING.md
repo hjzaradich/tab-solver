@@ -66,6 +66,39 @@ section) when the cause is unclear.
   full path of `Audiveris.exe` and restart Tab Solver. The **Scanner…** dialog shows "Audiveris
   found" when it works.
 
+### "Editing in MuseScore needs the free program MuseScore Studio, which was not found on this computer."
+
+- **Cause:** MuseScore Studio is not installed, or not where Tab Solver looks.
+- **Where it looks**, in order: the location chosen with **Choose location…** in the
+  MuseScore dialog; the environment variable `MUSESCORE_EXE`;
+  `%ProgramFiles%\MuseScore 4\bin\MuseScore4.exe`;
+  `%ProgramFiles%\MuseScore Studio 4\bin\MuseScore4.exe`;
+  `%ProgramFiles%\MuseScore 3\bin\MuseScore3.exe`;
+  `%LOCALAPPDATA%\Programs\MuseScore 4\bin\MuseScore4.exe`; `MuseScore4`, `MuseScore3` or
+  `mscore` on the `PATH`.
+- **Fix:** install it from <https://musescore.org/download>. If it is somewhere else, in the
+  app window click **Edit in MuseScore…** → **Choose location…** and pick `MuseScore4.exe`;
+  in browser mode set `MUSESCORE_EXE` to its full path and restart Tab Solver.
+
+### "No saved changes were found. In MuseScore press Ctrl+S, then try again."
+
+- **Cause:** **Load changes** was clicked, but the file MuseScore is editing has not been
+  saved since Tab Solver wrote it (or since the last load).
+- **Fix:** in MuseScore's window press **Ctrl+S** (not "Save as", not "Export": those write
+  another file Tab Solver does not watch). Within two seconds the banner says
+  "Saved changes are waiting."; then click **Load changes**.
+
+### MuseScore opened, but shows an empty or wrong score
+
+- On its first run MuseScore shows welcome dialogs first; close them, the piece is in a tab
+  named "Tab Solver edit".
+- If MuseScore was already open, the piece may open as another tab in that window (not checked by hand).
+- If the tab is not "Tab Solver edit" you are editing another score; Tab Solver only reads
+  back "Tab Solver edit". Click **Done**, then **Edit in MuseScore…** again.
+- If the score itself is wrong, the log (`app.log`) says whether the conversion failed
+  ("MuseScore conversion to … failed"); `python -m pytest -m realmusescore -v` checks a round
+  trip with your MuseScore.
+
 ### "The scanner did not find any music in this file."
 
 - **Cause:** Audiveris could not recognise staves: a photo at an angle or in poor light,

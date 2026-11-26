@@ -47,7 +47,7 @@ the code, the code and the `docs/` folder are right.
 | D4 | 2026-11-25 | Local HTTP server from the standard library on `127.0.0.1`, random port, per-run token on every `/api/` request, Host header checked. | No dependency; other web pages on the machine cannot drive the app (the token) or reach it through DNS rebinding (the Host check). | Medium. |
 | D5 | 2026-11-25 | File paths never travel over HTTP. Browser: uploads and downloads. Window: native dialogs through the bridge, which hands paths straight to `Session`. | A local web page must not be able to read or write arbitrary files. | Low to keep; risky to relax. |
 | D6 | 2026-11-25 | Scanning is delegated to Audiveris, a separate program the player installs; never bundled. | Size, Java runtime and its AGPL licence. | High to bundle (size, licence review). |
-| D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. Superseded for pitches by C1–C12 below (2026-11-26): key, clef and single notes are corrected in the app; rhythm still needs a notation program. | An editor is a project of its own. | High (a note editor). |
+| D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. Superseded for pitches by C1–C12 below (2026-11-26): key, clef and single notes are corrected in the app; rhythm still needs a notation program, which is now one click away (M1–M9). | An editor is a project of its own. | High (a note editor). |
 | D8 | 2026-11-25 | Pins are the only editing of the tab (the solver's choices); corrections to the music itself came later (C1–C12): a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
 | D9 | 2026-11-25 | `.tabproj` is one JSON file with the MusicXML embedded, the instrument, the part and the pins; versioned (`version: 1`). | Work can be resumed without the original file. | Low: bump the version and keep reading v1. |
 | D10 | 2026-11-25 | Tab only, drawn as SVG; no standard notation. Superseded by N1–N6 below: the sheet music can now be shown above the tab. | Scope. | High. |
@@ -156,6 +156,37 @@ editor: rhythm, bar lines and layout are not edited.
 | C11 | 2026-11-26 | Keyboard corrections (arrows, Delete) and Ctrl+Z / Ctrl+Y queue behind a running command and name the selected note when they run; buttons are refused while busy, like the rest of the page. | Quick repeated presses were lost (seen in the browser: six Ctrl+Z, one undo). | Low. |
 | C12 | 2026-11-26 | With Octave on **Auto**, guitar music under "Treble" and "Treble, sounding an octave lower" sounds the same: Auto reads a plain treble clef as guitar music written an octave up, and an octave clef as sounding as written. The clef change moves the tab an octave only with an explicit Octave setting such as "As written". | Follows from F-A and the reader's `_shift`; checked on the real scan. | — |
 
+## Editing in MuseScore (2026-11-26)
+
+For changes the corrector does not make (rhythm, notes where nothing sounds, bar lines) the
+owner wanted one click to open the piece in MuseScore Studio and one click to bring it back.
+
+Facts verified by running MuseScore Studio 4.7.7 on the build machine (2026-11-25), at
+`C:\Program Files\MuseScore 4\bin\MuseScore4.exe`:
+
+- Headless conversion works both ways in 5–7 s, exit code 0, nothing printed:
+  `MuseScore4.exe -o out.mscz in.musicxml` and `MuseScore4.exe -o out.musicxml in.mscz`
+  (also `.mxl`); the output format follows the output file's extension.
+- A round trip of `tests/fixtures/study.musicxml` reads back with the same 15 notes and
+  pitches (the opt-in test `tests/app/test_musescore_real.py` checks this; passed, 15 s).
+- Conversion works while MuseScore's window is open on another file, without disturbing it.
+- `MuseScore4.exe <file>` opens the window on the file and keeps running; it is started
+  detached and never waited for.
+- Not verified: what Ctrl+S does for a file opened as MusicXML (probably a "save as .mscz"
+  dialog). M1 avoids the question.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| M1 | 2026-11-26 | MuseScore is handed a native `.mscz` (`<work dir>/musescore-N/Tab Solver edit.mscz`, converted headless first), never the MusicXML. | Ctrl+S saves a native file in place: no save dialog, no export step, no guessing where MuseScore puts it. | Low. |
+| M2 | 2026-11-26 | Changes come back only when the player clicks **Load changes**; the app notices a save by the file's modification time (any change of it, so a clock set back cannot hide a save) and says `Saved changes are waiting.` | Loading on every save would replace the music under the player's feet (and clear pins) while they are still editing. | Low. |
+| M3 | 2026-11-26 | A load is one entry in the corrections' undo history (`_swap_in`), and pins are cleared with a notice. | Undo must bring back the music from before the hand-off; note ids cannot be matched across an outside edit, so a kept pin could land on another note. | Medium (matching notes). |
+| M4 | 2026-11-26 | The app never closes MuseScore: not on **Done**, not on another document, not on quit. Only the headless conversions it runs are killed (on close or timeout). | The player may have other scores open in it; closing it is their business. | Low. |
+| M5 | 2026-11-26 | A conversion runs in the calling thread (HTTP or bridge worker) with the session lock released; the state is `starting` meanwhile and the error, if any, is the command's own reply. The result is used only if the same hand-off is still current. | Simpler than a background thread whose error would have to be stored for the page; the rest of the app stays usable for those seconds. | Low. |
+| M6 | 2026-11-26 | No path ever arrives over HTTP: the four routes take none, the files are the session's own, and the MuseScore location is found or chosen through `Bridge.choose_musescore`; `open_external` allows exactly the two download pages. | As D5 and P2-R7. | — |
+| M7 | 2026-11-26 | The hand-off stays open after a load (go back and forth); **Done**, opening another piece or closing the app end it. **Done** keeps the `musescore-N` folder until the app closes. | If MuseScore is still open on the file, deleting it would make the next Ctrl+S in MuseScore fail. | Low. |
+| M8 | 2026-11-26 | The **Music** section now shows whenever a piece is open; its clef and key selects only when the piece can be corrected here (`score.notation`). | **Edit in MuseScore…** lives there and is useful even when the sheet music could not be read (that is when a notation program helps most). | Low. |
+| M9 | 2026-11-26 | `_swap_in` lists the parts of the file it loads again and keeps them in `document.parts`. | A file from MuseScore (or an undo past one) may name its parts differently; a part index beyond them is refused like any unreadable file. | Low. |
+
 ## Known simplifications (accepted for v1)
 
 Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
@@ -177,12 +208,13 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
 
 ## Deliberately left out of v1
 
-- Editing rhythm, bar lines or layout (pitches can be corrected: C1–C12); standard notation beyond the first version (N1–N13: no beams, slurs,
+- Editing rhythm, bar lines or layout inside the app (pitches can be corrected: C1–C12;
+  everything else through MuseScore: M1–M9); standard notation beyond the first version (N1–N13: no beams, slurs,
   articulations, dynamics, lyrics; see [OPEN-ITEMS.md](OPEN-ITEMS.md)); audio playback; printing or PDF export;
   showing fingerings beyond the hover text; several documents at once.
 - macOS and Linux packaging (the code is mostly portable; `scan.kill_tree` and the build
   script are Windows-specific).
-- Installing or bundling Audiveris; any network access by the app.
+- Installing or bundling Audiveris or MuseScore; any network access by the app.
 - Setting the scanner location over HTTP (P2-R7).
 - An installer, code signing and automatic updates.
 - Passing solver weights from the app or command line.

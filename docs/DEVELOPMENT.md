@@ -38,7 +38,8 @@ Without pywebview the app still runs; it opens in your browser instead of a wind
 
 Other optional tools: `pyinstaller` (build only, installed by the build script), Node.js
 (only to syntax-check the JavaScript in `tests/app/test_web_assets.py`; skipped without it),
-Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audiveris.py`).
+Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audiveris.py`),
+MuseScore Studio 4 (**Edit in MuseScore**; the normal tests use `tests/app/fake_musescore.py`).
 
 ## Running the tests
 
@@ -54,11 +55,15 @@ python -m pytest tests/test_solver.py -q
 python -m pytest -k pin -q
 python -m pytest --durations=15
 python -m pytest -m realscan -v
+python -m pytest -m realmusescore -v
 ```
 
-The last one runs the opt-in test `tests/app/test_scan_real.py`, which scans
+The last two run the opt-in tests. `tests/app/test_scan_real.py` scans
 `tests/fixtures/scan_page.png` with the real Audiveris (about 15 s; skipped when Audiveris is
-not installed). The default run deselects it (`addopts` in `pyproject.toml`).
+not installed). `tests/app/test_musescore_real.py` converts the study to `.mscz` and back with
+the real MuseScore and checks the 15 pitches (about 15 s; it never opens MuseScore's window;
+skipped when MuseScore is not found). The default run deselects both (`addopts` in
+`pyproject.toml`).
 
 ## Running the app from source
 
@@ -144,6 +149,15 @@ To release a new version: change `__version__` in `src/tabapp/__init__.py` and `
 - Scans are tested with `tests/app/fake_audiveris.py` (behaviour chosen by the input file
   name: `fail`, `empty`, `slow`, `two`, `preview` for the salvage run, `nostaff`), passed
   as `Session(scan_command=..., scan_export_command=...)`.
+- The MuseScore hand-off is tested with `tests/app/fake_musescore.py`, passed as
+  `Session(musescore_convert_command=..., musescore_open_command=...)` with
+  `Settings(musescore_path=sys.executable)` so it counts as found. `python fake_musescore.py
+  -o out.mscz in.musicxml` stores the MusicXML in a small zip; `-o out.musicxml in.mscz`
+  writes it back; a test "saves in MuseScore" by rewriting the zip and moving its
+  modification time forward (`save_in_musescore` in `tests/app/test_session_external.py`).
+  Without `-o` the fake is MuseScore's window and sleeps until killed: tests wrap
+  `tabapp.musescore.launch` to collect those processes and kill them at the end (the app
+  itself never does). Failing or slow conversions use a plain `python -c` command.
 - The solver's grouped passes are checked against a plain all-pairs search in
   `tests/test_solver_oracle.py`; `tests/test_solver_speed.py` is a speed guard (4 s).
 - The page has no JavaScript test runner. `tests/app/test_web_assets.py` checks the files
@@ -355,6 +369,25 @@ The engine is a command line that turns a page into MusicXML files in a folder.
    `tests/app/fake_audiveris.py`), plus a `realscan`-marked test like
    `tests/app/test_scan_real.py`.
 
+### …support another external editor
+
+The hand-off needs a program that converts MusicXML to a file it edits natively and back
+from the command line, and opens its window on a file.
+
+1. A module like `src/tabapp/musescore.py`: a finder, `convert_command(exe, src, dst)`,
+   `open_command(exe, file)` and its download URL. `musescore.convert` and `launch` work for
+   any program that writes `dst` and exits 0.
+2. `src/tabapp/session.py`: the commands come from `Session(musescore_convert_command=...,
+   musescore_open_command=...)`; the finder, `_EDIT_FILE` (its suffix decides the native
+   format), `_NO_MUSESCORE` and the `external` part of `view()` (`program`,
+   `download_url`) name MuseScore. A second editor at the same time would need a choice in
+   `Settings` and in the view.
+3. Page: the MuseScore dialog in `index.html` and `fillMuseScoreDialog` in `app.js`;
+   `Bridge.open_external` allows only the URLs in `_EXTERNAL_URLS` (`desktop.py`).
+4. Tests: `tests/app/test_musescore.py`, `tests/app/test_session_external.py` with a fake
+   like `tests/app/fake_musescore.py`, and a marked opt-in test like
+   `tests/app/test_musescore_real.py`.
+
 ### …change a solver weight or rule
 
 - Weights: defaults in `Weights` in `src/tabsolver/cost.py`; formulas in `shape_cost`,
@@ -500,4 +533,12 @@ Run after changing anything under `src/tabapp/web/` (browser mode is fine:
       popover stays on the note. ♯, ♮, None each redraw and show as pressed. "Add note
       above" selects the new note; "Delete note" removes it and closes the popover. Ctrl+Z
       back to the start. With the sheet music off, the first correction shows the hint toast.
+- [ ] Edit in MuseScore (MuseScore installed): open the sample, click **Edit in MuseScore…**:
+      the banner says `Opening the piece in MuseScore…`, then MuseScore's window opens on
+      "Tab Solver edit" and the banner offers **Load changes** and **Done**. Change a note
+      in MuseScore and press Ctrl+S: within 2 s `Saved changes are waiting.` appears. **Load
+      changes** redraws the tab ("1 correction"); Ctrl+Z brings the old music back; **Done**
+      hides the banner. Close MuseScore yourself.
+- [ ] Without MuseScore (e.g. `MUSESCORE_EXE` unset and MuseScore not installed), **Edit in
+      MuseScore…** opens the MuseScore dialog with "MuseScore not found" and **Get MuseScore**.
 - [ ] Browser console shows no errors.

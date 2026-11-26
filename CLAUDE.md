@@ -6,7 +6,7 @@ Python 3.10 or newer syntax. Run `python -m pytest` before and after every chang
 ## Commands
 
 ```
-python -m pytest                       # all tests; -m realscan runs the real Audiveris test
+python -m pytest                       # all tests; -m realscan / -m realmusescore: real programs
 python -m tabapp [FILE] [--browser] [--port N] [--no-open] [--debug]
 python -m tabapp --selftest out.json   # headless end-to-end check
 python -m tabsolver.cli tests/fixtures/study.musicxml -o out.musicxml
@@ -20,7 +20,7 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `src/tabsolver/` solver library + `tab-solver` CLI. Standard library only.
 - `src/tabapp/` app: `session.py` (all state, one lock), `server.py` (HTTP, `ROUTES`),
   `desktop.py` (pywebview window, `Bridge`), `viewmodel.py` (score view), `notation.py` (sheet
-  music), `corrections.py` (fixing scans), `scan.py` (Audiveris), `project.py`, `settings.py`, …
+  music), `corrections.py` (fixing scans), `scan.py` (Audiveris), `musescore.py`, `project.py`, …
 - `src/tabapp/web/` page: `index.html`, `app.js`, `tabview.js`, `notationview.js`, `api.js`, `style.css`.
 - `tests/` solver tests, `tests/app/` app tests, `tests/helpers.py` builders.
 - `packaging/` PyInstaller spec, build script, launcher.

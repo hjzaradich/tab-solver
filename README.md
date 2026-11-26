@@ -114,6 +114,23 @@ Fixes do not change rhythm or bar lines: for those, use a notation program such 
 A project saved after fixing (**Export → Project file**) contains the fixed music, not the
 list of fixes; opening any file clears the undo history.
 
+### Rhythm, missing notes and bar lines: MuseScore
+
+For what these tools cannot fix (a wrong rhythm, a note where the scanner saw nothing, a
+missing bar line), Tab Solver hands the piece to the free notation program
+[MuseScore Studio](https://musescore.org/download) and takes it back. Install MuseScore once;
+Tab Solver finds it by itself.
+
+1. In the **Music** section click **Edit in MuseScore…**. After a few seconds MuseScore opens
+   on the piece ("Tab Solver edit").
+2. Make your changes in MuseScore and press **Ctrl+S** there (it saves in place, no
+   questions). Tab Solver's banner then says "Saved changes are waiting."
+3. Click **Load changes** in Tab Solver. The tab is solved again; pins are cleared, because
+   the notes may have changed. **Undo** brings back the music from before.
+
+You can go back and forth as often as you like; click **Done** when finished. Tab Solver
+never closes MuseScore: close it yourself.
+
 ## Changing a note (pins)
 
 Click a fret number. A small window lists every place that note can be played, each with
@@ -201,7 +218,7 @@ In the app window you choose where to save; in a browser the file goes to Downlo
 
 | What | Where |
 | --- | --- |
-| Settings (last instrument, scanner location, Show sheet music) | `%APPDATA%\TabSolver\settings.json` |
+| Settings (last instrument, scanner and MuseScore locations, Show sheet music) | `%APPDATA%\TabSolver\settings.json` |
 | Log (every error, with details) | `%APPDATA%\TabSolver\logs\app.log` (plus up to 3 older ones, `app.log.1`…) |
 | Temporary copies of open files | a `tabsolver-…` folder in `%TEMP%`, removed when the app closes |
 
@@ -291,7 +308,9 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1276 passed, 1 opt-in test deselected, no warnings (2026-11-26, after the corrector; 97 s) |
+| Automated tests (`python -m pytest`) | 1321 passed, 2 opt-in tests deselected, no warnings (2026-11-26, after Edit in MuseScore; 114 s) |
+| Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
+| **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |
 | Fixing scanner mistakes, by hand in a browser | Sample: key of 3 sharps drawn and the Cs and Gs re-fretted, undone; a note moved up twice by keyboard with the popover following it; ♯, ♮, None; add above, delete; Ctrl+Z back to the start; light and dark, 900 px. Real scan of the test page: a note moved up and back; treble-8 clef (tab unchanged on Octave Auto, an octave lower on "As written") |
 | **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |
@@ -300,7 +319,8 @@ Presets:
 | The page, walked through by hand in a browser | Done (sample, pins, capo, bass, export, narrow window, dark mode) |
 
 **Not yet tried by hand:** clicking the native Open, Save and "Choose location…" dialogs in
-the real window (only simulated in tests). One phone photo of a printed page was tried on
+the real window (only simulated in tests); editing in MuseScore's own window and pressing
+Ctrl+S there (the save was simulated). One phone photo of a printed page was tried on
 2026-11-25: it now opens, but with wrong notes, because the photo was small and the page
 curved. Expect rough edges there, and see
 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) if something goes wrong.
@@ -315,7 +335,7 @@ curved. Expect rough edges there, and see
   ("More info" → "Run anyway").
 - Only barres with the index finger are considered.
 - Scanner mistakes in pitch (key, clef, single notes) are fixed in Tab Solver; mistakes in
-  rhythm or bar lines need a notation program (export MusicXML, correct it, open it again).
+  rhythm or bar lines need MuseScore (**Edit in MuseScore…**).
 
 ## More documentation
 

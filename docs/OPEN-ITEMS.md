@@ -8,7 +8,8 @@ why it matters. Remove a line when it is done.
 
 1. **Native Open/Save/Choose dialogs not yet clicked by a person** — `Bridge.open_dialog`, `save_dialog`, `choose_scanner` (`src/tabapp/desktop.py`) — only fake windows were tested. Click through all three in the built exe.
 2. **Few real printed pages tried** — besides the synthetic page (`tests/fixtures/scan_page.png`), one phone photo was scanned on 2026-11-25: it opens (after the salvage and no-movement fixes) but its notes are wrong, because the photo was small and the page curved. Scan a few real PDFs and flatbed scans; time a full page.
-3. **Weights are untuned first guesses** — `Weights` in `src/tabsolver/cost.py` — tab quality on real pieces depends on them; tune on a set of real pieces (see [SOLVER.md](SOLVER.md#8-tuning-weights)) and keep that set as regression tests.
+3. **"Edit in MuseScore" not clicked through by a person** — `Session.start_external_edit` / `load_external_edit` — on 2026-11-26 the real MuseScore window was opened from the page and a save was simulated by converting over the hand-off file from a terminal; nobody has yet edited in MuseScore's window and pressed Ctrl+S there. Do that once (also with a first-run MuseScore showing its welcome dialogs).
+4. **Weights are untuned first guesses** — `Weights` in `src/tabsolver/cost.py` — tab quality on real pieces depends on them; tune on a set of real pieces (see [SOLVER.md](SOLVER.md#8-tuning-weights)) and keep that set as regression tests.
 
 ## Solver (`src/tabsolver/`)
 
@@ -39,6 +40,14 @@ why it matters. Remove a line when it is done.
 - **The defensive catch-all in `_load_music` would re-wrap a `SessionError`** raised inside its `try` (none is today).
 - **`Settings.save` leaves `settings.json.tmp` on failure** — `settings.py`.
 - **"Unknown instrument" check is written three times** — `instrument_config.py` (`from_preset`, `build`, `tuning_text`).
+
+## MuseScore hand-off (`src/tabapp/musescore.py`, "Editing in MuseScore" in `session.py`)
+
+- **MuseScore may re-notate rhythms and voices** — a round trip of the study keeps every pitch, but MuseScore can rewrite voices, rests or tied notes, so note ids (and the page's selection) may shift even where the player changed nothing. Pins are cleared anyway (M3); its layout changes are irrelevant (the app ignores layout).
+- **A forced kill of Tab Solver can take MuseScore with it** — `launch` starts it detached, but it is still a child in Windows' process tree, so `taskkill /T` on Tab Solver (as in the self-test scripts) ends it too. A normal close never does (M4).
+- **No way back to automatic MuseScore detection from the page** — like the scanner: `Session.set_musescore_path("")` exists, nothing calls it.
+- **`view()` checks the disk for MuseScore on every call** — `find_musescore` — as for Audiveris above.
+- **A changed part list is not announced** — after a load whose file has fewer parts than the part shown, the load is refused with "This file has no part N."; choosing part 1 first is the workaround.
 
 ## Server (`src/tabapp/server.py`)
 
