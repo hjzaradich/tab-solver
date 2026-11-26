@@ -47,8 +47,8 @@ the code, the code and the `docs/` folder are right.
 | D4 | 2026-11-25 | Local HTTP server from the standard library on `127.0.0.1`, random port, per-run token on every `/api/` request, Host header checked. | No dependency; other web pages on the machine cannot drive the app (the token) or reach it through DNS rebinding (the Host check). | Medium. |
 | D5 | 2026-11-25 | File paths never travel over HTTP. Browser: uploads and downloads. Window: native dialogs through the bridge, which hands paths straight to `Session`. | A local web page must not be able to read or write arbitrary files. | Low to keep; risky to relax. |
 | D6 | 2026-11-25 | Scanning is delegated to Audiveris, a separate program the player installs; never bundled. | Size, Java runtime and its AGPL licence. | High to bundle (size, licence review). |
-| D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. | An editor is a project of its own. | High (a note editor). |
-| D8 | 2026-11-25 | Pins are the only editing: a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
+| D7 | 2026-11-25 | Scanner mistakes are not edited in the app; the player compares with **Show scan**, fixes the MusicXML in a notation editor and reopens it. Superseded for pitches by C1–C12 below (2026-11-26): key, clef and single notes are corrected in the app; rhythm still needs a notation program. | An editor is a project of its own. | High (a note editor). |
+| D8 | 2026-11-25 | Pins are the only editing of the tab (the solver's choices); corrections to the music itself came later (C1–C12): a click lists the note's alternatives with extra cost; choosing one pins it and the piece is solved again. | Keeps the solver in charge while letting the player overrule it. | — |
 | D9 | 2026-11-25 | `.tabproj` is one JSON file with the MusicXML embedded, the instrument, the part and the pins; versioned (`version: 1`). | Work can be resumed without the original file. | Low: bump the version and keep reading v1. |
 | D10 | 2026-11-25 | Tab only, drawn as SVG; no standard notation. Superseded by N1–N6 below: the sheet music can now be shown above the tab. | Scope. | High. |
 | D11 | 2026-11-25 | One-folder PyInstaller build, windowed, no UPX, built outside OneDrive. | Starts faster and trips fewer antivirus false alarms than one-file; OneDrive locks build files. | Low. |
@@ -135,6 +135,27 @@ above each tab line, every note above its fret number, so scan mistakes are easy
 | N15 | 2026-11-25 | Where a stem ends (`stem_to`), which side a dot (`dot_shift`) and a tie (`tie_side`) go, which rests are centred in their bar (`centered`) and the clef's small 8 (`ottava`, any sign) are decided in Python and sent in the view; a TAB or percussion clef is named in the label (`Tab clef in the file; treble clef used`). | The project rule (D2): the page computed these. | Low. |
 | N13 | 2026-11-25 | Stems are 35 px (3.5 spaces) long but always reach the middle line, as in printed music. Between the staves: 34 px from the bottom line, 26 px below the lowest ledger line, 14 px below any other notation ink, whichever is most (plus room for stacked unplaced notes). | The brief's numbers; the extra rules keep down stems and unplaced names off the tab. | Low. |
 
+## Correcting scanner mistakes (2026-11-26)
+
+The owner wanted to fix scan mistakes inside the app: set the clef and key signature, move a
+note, change its accidental, add or delete a note, with undo. A corrector, not a notation
+editor: rhythm, bar lines and layout are not edited.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| C1 | 2026-11-26 | Corrections edit **written symbols** (a note's staff, written step and octave, printed accidental; the clef; the key signature) and then derive every note's alteration again from them (`derive_alters` in `src/tabsolver/written.py`). After an edit the file states its symbols: a note with a printed accidental has `<accidental>`, others none, `<alter>` only when not 0. Printed accidentals are the file's `<accidental>` elements when the part has any (as N11), else derived under the current keys; an accidental text with no name we know counts as the note's own alteration. | Printed music is symbols; fixing one symbol (a key, a line, a sign) then fixes every pitch that depends on it, as on paper. | Medium. |
+| C2 | 2026-11-26 | XML is touched by two modules: `musicxml.py` (reading, `write_tab`) and `musicxml_edit.py` (corrections), which reuses the reader's loading, part selection, timing walk and tie chains. The engraving rules shared with the sheet music moved from `notation.py` to `src/tabsolver/written.py` (one implementation). | One walk, one set of rules: ids and pitches from an edited file agree with the reader by construction. | Low. |
+| C3 | 2026-11-26 | One key signature and one staff-1 clef for the whole part: choosing one removes every other. Changing the clef keeps every staff-1 note on its line or space, under the clef in force at the start of its measure (treble when there is none, or for a TAB/percussion clef). | Scanners lose these for the whole page; mid-piece changes are rare in guitar music. | Medium (OPEN-ITEMS). |
+| C4 | 2026-11-26 | Delete never changes when anything else sounds: a lone note becomes a rest of the same length (keeping duration, voice, type, dots, staff); a chord member is removed; a chord's first note is removed and the next member takes its place and its length; a grace note is removed; ties of other notes that pointed at a removed element go too. | A deleted smudge must not shift the rest of the bar. | Low. |
+| C5 | 2026-11-26 | "Add note above/below" adds a chord note a third away with the note's duration, voice, type, dots, stem and staff, no accidental and no ties; refused on a grace note and when the chord already has a note on that line and octave. Moves stay within octaves 0–9. | A missed chord note is the common scan mistake; adding a note in time needs rhythm decisions. | Low. |
+| C6 | 2026-11-26 | Every edit returns an exact id map (old id → new id or none), checked against `read_score` after every kind of edit; pins follow their notes through it (a deleted note's pin goes without a notice; pins that no longer fit go with the usual notice). | Ids shift when notes are added or removed; pins and the page's selection must stay on the same note. | — |
+| C7 | 2026-11-26 | Undo history is per session: up to 50 snapshots of the file text and pins (undo and redo), cleared when a document opens **or the part changes** (the pins kept belong to that part's notes); instrument changes keep it. A saved project holds the corrected music, not the history. | Small, exact, and the all-or-nothing command path is reused for undo and redo. | Low. |
+| C8 | 2026-11-26 | `document.revision` rises with each correction, undo and redo; a new `document.original_revision` (the revision the document was opened at, for scans) keys the scan preview instead. | Keying the preview on `revision` would reload the scanned page the player is comparing with on every correction. | Low. |
+| C9 | 2026-11-26 | The op is checked in its own module, `src/tabapp/corrections.py` (exact key sets; `That correction is not valid.`), which also decides the log line and which note the page keeps selected (`focus_note`). The "Turn on Show sheet music" hint is a session notice, once per document. | `session.py` keeps state and history only; what is shown stays in Python. | Low. |
+| C10 | 2026-11-26 | `clef_choice` is `"other"` for any clef not in the three choices **and** when the file has no clef (the drawn treble is assumed), so choosing Treble writes the clef into the file. | The select must not claim the file says something it does not. | Wording. |
+| C11 | 2026-11-26 | Keyboard corrections (arrows, Delete) and Ctrl+Z / Ctrl+Y queue behind a running command and name the selected note when they run; buttons are refused while busy, like the rest of the page. | Quick repeated presses were lost (seen in the browser: six Ctrl+Z, one undo). | Low. |
+| C12 | 2026-11-26 | With Octave on **Auto**, guitar music under "Treble" and "Treble, sounding an octave lower" sounds the same: Auto reads a plain treble clef as guitar music written an octave up, and an octave clef as sounding as written. The clef change moves the tab an octave only with an explicit Octave setting such as "As written". | Follows from F-A and the reader's `_shift`; checked on the real scan. | — |
+
 ## Known simplifications (accepted for v1)
 
 Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
@@ -156,7 +177,7 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
 
 ## Deliberately left out of v1
 
-- Editing notes; standard notation beyond the first version (N1–N13: no beams, slurs,
+- Editing rhythm, bar lines or layout (pitches can be corrected: C1–C12); standard notation beyond the first version (N1–N13: no beams, slurs,
   articulations, dynamics, lyrics; see [OPEN-ITEMS.md](OPEN-ITEMS.md)); audio playback; printing or PDF export;
   showing fingerings beyond the hover text; several documents at once.
 - macOS and Linux packaging (the code is mostly portable; `scan.kill_tree` and the build

@@ -20,6 +20,7 @@ Tab Solver is two Python packages and one web page:
    pywebview.api ───────►│ desktop.py ─┘       │                                          │
    (native window only)  │   (Bridge)          ├──► viewmodel.py        the score view    │
                          │                     ├──► notation.py         the sheet music   │
+                         │                     ├──► corrections.py      checks a fix      │
                          │                     ├──► instrument_config.py                  │
                          │                     ├──► project.py          .tabproj files    │
                          │                     ├──► scan.py ──► Audiveris.exe (separate)  │
@@ -32,6 +33,7 @@ Tab Solver is two Python packages and one web page:
 
   tabsolver:  pitch ◄─ instrument ◄─ shapes ◄─ cost ◄─ solver ◄─ render ◄─ cli
               score ◄─ shapes, solver, musicxml, render
+              written ◄─ musicxml_edit ─► musicxml        (written ◄─ tabapp.notation too)
 ```
 
 ## Module map
@@ -47,6 +49,8 @@ Tab Solver is two Python packages and one web page:
 | `src/tabsolver/cost.py` | `Weights`, `shape_cost`, `move_cost`, `shift_cost`. |
 | `src/tabsolver/solver.py` | `solve()`: segments, forward/backward shortest path, `Flag`, `Alternative`, `Solution`. See [SOLVER.md](SOLVER.md). |
 | `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (timing, ties, octave shift), `read_part` (one walk for both readings), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml`, and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
+| `src/tabsolver/written.py` | The engraving rules, pure: key-signature alterations, clefs and staff positions (diatonic steps), `printed_accidentals` (the signs a note needs, from its alteration) and `derive_alters` (the alterations, from the printed signs), per measure and per step and octave. Shared by `tabapp.notation` and `musicxml_edit`. |
+| `src/tabsolver/musicxml_edit.py` | Corrections on a file: `set_key`, `set_clef`, `move_note`, `set_accidental`, `delete_note`, `add_note`. Each reads the written symbols, changes them, derives every alteration again, writes plain XML and returns an `EditResult` (exact old id → new id map, the id of a created note). The only module besides `musicxml.py` that touches XML; reuses its loading, walk and tie chains. |
 | `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
 | `src/tabsolver/cli.py` | The `tab-solver` command. `main()` returns 0, or 2 on a user error. |
 
@@ -54,9 +58,10 @@ Tab Solver is two Python packages and one web page:
 
 | Module | Responsibility |
 | --- | --- |
-| `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
+| `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, corrections with undo/redo (`edit`, `undo`, `redo`), exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
+| `src/tabapp/corrections.py` | `parse_correction`: checks a correction request (`{"op": ...}`) and returns a `Correction` (which `musicxml_edit` function, its arguments, the log line, which note the page keeps selected). Pure. |
 | `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution (+ the notation data) into the `score` part of the view (labels, moments, flags, titles, stats, hints, notehead data, extra rest/tie columns, signatures per measure). Pure function. |
-| `src/tabapp/notation.py` | `build_notation`: every drawing decision for the sheet music from a `Notation` (clef and its label, key-signature positions, staff positions, heads, stems and chord stems, flags, dots, accidentals, ties, rest rows, key/time per measure). Pure functions, no I/O. |
+| `src/tabapp/notation.py` | `build_notation`: every drawing decision for the sheet music from a `Notation` (clef and its label, key-signature positions, staff positions, heads, stems and chord stems, flags, dots, accidentals, ties, rest rows, key/time per measure); `notation_layout` lays it onto the moments; the correction choices (`KEY_CHOICES` and their labels, `CLEFS`/`CLEF_CHOICES`, `clef_choice`). Pure functions, no I/O. |
 | `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation with player sentences (`check()`, called by `from_dict` and `build`; limits `FRETS_RANGE`, `REACH_RANGE`, `OCTAVE_RANGE`, `MAX_STRINGS`), `build()` to a solver `Instrument` (a custom tuning reads like a guitar); `PRESET_LABELS`, `preset_list()`. |
 | `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
 | `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `audiveris_export_command`, `run_scan` (one run, with time limit), `transcribe` (a run plus the salvage run), `read_scan_output` (`ScanReport`), `kill_tree`, `progress_message`. Knows nothing about the session. |
@@ -68,7 +73,7 @@ Tab Solver is two Python packages and one web page:
 | `src/tabapp/resources.py` | Paths of the files shipped in the package (`web_dir()`, `sample_path()`), also in the frozen build. |
 | `src/tabapp/web/index.html` | The page skeleton. Holds `{{TOKEN}}`, replaced by the server. |
 | `src/tabapp/web/api.js` | Every request the page makes; the token; the bridge lookup. |
-| `src/tabapp/web/app.js` | Behaviour: holds the latest view, runs commands one at a time (a queue), `render(view)` redraws everything; popover, Problems panel, scan polling, scanner dialog, export menu, drag-and-drop, toasts. |
+| `src/tabapp/web/app.js` | Behaviour: holds the latest view, runs commands one at a time (a queue), `render(view)` redraws everything; popover (with **Fix this note**), the Music section (clef, key, undo, redo), keyboard shortcuts, Problems panel, scan polling, scanner dialog, export menu, drag-and-drop, toasts. |
 | `src/tabapp/web/tabview.js` | Draws the tab as SVG from `view.score` (layout only: columns, systems, fret numbers, flag marks); with the sheet music on, makes room for it and calls `notationview.js` on the same columns. |
 | `src/tabapp/web/notationview.js` | Draws the notation staff of one system (clef, key and time signatures, noteheads, stems, flags, dots, accidentals, ledger lines, ties, rests) and reports how much room it needs. Pure drawing; imported only by `tabview.js`. |
 | `src/tabapp/web/style.css` | All styles; colours are custom properties with a dark-mode set. |
@@ -152,6 +157,21 @@ the shared columns (wider for accidentals and dots), and `drawNotation`
 (`notationview.js`) draws each head at its column's x, so it sits exactly above its fret
 number; the head is a button with the fret number's handler and label.
 
+### Correcting a note
+
+| Step | Where |
+| --- | --- |
+| Click a fret number or notehead, then **▲** (or ArrowUp in the popover) | `wireCorrections` / `onPopoverKey` in `app.js` → `correctNote({op: "move", steps: 1})` → `runCommand` → `post("/api/edit", {op, steps, note_id})` |
+| Server | `_cmd_edit` → `Session.edit(body)` |
+| Check | `parse_correction` (`src/tabapp/corrections.py`): exact keys, `steps` in -7/-1/1/7 → `Correction(move_note, …)`; the session refuses without a document, without `score.notation`, or for an unknown note id |
+| Edit the file | `Correction.apply` → `move_note(source.musicxml, incoming.musicxml, part, note_id, steps)` (`src/tabsolver/musicxml_edit.py`): `_Edit` parses and walks the part, reads every element's written symbol (printed accidentals from the file, or `printed_accidentals` under the current keys), moves the tie chain's `(step, octave)` and drops its sign; `finish` walks again, makes tie continuations take their note's spelling, `derive_alters` gives every alteration, `_write_note` writes `<step>`/`<octave>`/`<alter>`/`<accidental>`, the id map comes from the new tie chains, the file is written |
+| All-or-nothing | `Session._swap_in`: read `incoming.musicxml` (`read_part`), pins carried through `id_map` then `_fitting_pins`, solve, `_read_notation`; only then `os.replace` to `source.musicxml`, the old file text and pins go on the undo stack (≤ 50), redo is cleared, `revision` + 1 |
+| Reply | `focus_note` = the note's new id; a notice when the sheet music is off (once per document); one log line `corrected: move note 12 by 1` |
+| Redraw | `followFocus` moves the popover to `focus_note` (or closes it), then `applyView` → `render`; `refreshPopover` keeps focus on the button just used |
+
+Undo and redo (`POST /api/undo`, `/api/redo`, Ctrl+Z / Ctrl+Y) write the snapshot's file text
+to `incoming.musicxml` and go through the same `_swap_in`.
+
 ### Scanning a PDF
 
 | Step | Thread | Where |
@@ -207,6 +227,7 @@ takes it only for short updates and for loading the result, never while Audiveri
 | State | Place | Lifetime |
 | --- | --- | --- |
 | Open document, solution, pins, notices, scan state | `Session` fields (`_loaded`, `_pins`, `_notices`, `_scan_state`) | One run |
+| Correction history (file text and pins before each correction) | `Session._undo`, `_redo` (at most 50) | Until another document opens or the part changes |
 | Session work folder | `%TEMP%\tabsolver-XXXX\` (`source.musicxml`, `scan-N\`, `upload\`) | Removed by `Session.close()` |
 | Settings (scanner path, last instrument, show sheet music) | `%APPDATA%\TabSolver\settings.json` (`data_dir()`; `TABSOLVER_HOME` overrides) | Kept; a damaged file is renamed `settings.json.bad` |
 | Log | `%APPDATA%\TabSolver\logs\app.log` (1 MB, 3 old copies) | Kept |

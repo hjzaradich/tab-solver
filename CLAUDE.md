@@ -20,7 +20,7 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `src/tabsolver/` solver library + `tab-solver` CLI. Standard library only.
 - `src/tabapp/` app: `session.py` (all state, one lock), `server.py` (HTTP, `ROUTES`),
   `desktop.py` (pywebview window, `Bridge`), `viewmodel.py` (score view), `notation.py` (sheet
-  music), `scan.py` (Audiveris), `project.py` (.tabproj), `settings.py`, `applog.py`, `__main__.py`.
+  music), `corrections.py` (fixing scans), `scan.py` (Audiveris), `project.py`, `settings.py`, …
 - `src/tabapp/web/` page: `index.html`, `app.js`, `tabview.js`, `notationview.js`, `api.js`, `style.css`.
 - `tests/` solver tests, `tests/app/` app tests, `tests/helpers.py` builders.
 - `packaging/` PyInstaller spec, build script, launcher.

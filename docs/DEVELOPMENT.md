@@ -309,6 +309,31 @@ Use the bridge only for what needs the desktop: native dialogs, file paths, laun
    room in `inkExtent` if it reaches further from the staff. Styles in `style.css`.
 5. Remove the item from [OPEN-ITEMS.md](OPEN-ITEMS.md) and check by hand.
 
+### …add a new kind of correction
+
+Corrections change written symbols and let the pitches be derived again; keep it that way.
+
+1. File edit: a public function in `src/tabsolver/musicxml_edit.py` with the shape of the
+   others (`src, dst, *, part=0, ...) -> EditResult`). Check arguments first (a plain
+   `ValueError` sentence, nothing written), make an `_Edit`, change `edit.symbols` (written
+   step, octave, printed accidental) and/or the tree, and end with `edit.finish(dst)` (it
+   re-derives every alteration, writes the file and builds the id map; pass `created=` for
+   a new note). Never change timing. Test in `tests/test_musicxml_edit.py` with `run()`,
+   which checks the id map against `read_score` and that `read_notation` still reads the
+   result; also check that unrelated elements are untouched (`without_notes`, `xml_of`).
+   Shared engraving rules (keys, clefs, accidentals) belong in `src/tabsolver/written.py`.
+2. The op: a branch in `parse_correction` (`src/tabapp/corrections.py`) with an exact key
+   set, its log text and its `focus_on` (`"same"`, `"new"` or None). `Session.edit` needs
+   no change. Test through `Session.edit` in `tests/app/test_session_edit.py`, including
+   undo/redo and pins.
+3. Page: a control in `index.html` (in `#fix-note` for a note, `#music-panel` for the
+   piece) that calls `correctNote({op: ...})` or `correct({op: ...})` in `app.js`; it only
+   sends the op. A choice list comes from the view (like `key_choices`, built in
+   `src/tabapp/notation.py`). Add the id to `REQUIRED_IDS` in
+   `tests/app/test_web_assets.py`.
+4. Document the op in [API.md](API.md#post-apiedit) and the control in the README
+   ("Fixing scanner mistakes"); check by hand with and without **Show sheet music**.
+
 ### …support another scan engine
 
 The engine is a command line that turns a page into MusicXML files in a folder.
@@ -469,4 +494,10 @@ Run after changing anything under `src/tabapp/web/` (browser mode is fine:
       outlined. The head is not a second Tab stop.
 - [ ] Reload: the switch is remembered. Switch it off: the tab looks exactly as before.
 - [ ] Space on the focused switch toggles it.
+- [ ] Corrections (sheet music on): Key signature "3 sharps" draws three sharps and changes
+      the frets of the Cs and Gs ("1 correction"); Ctrl+Z restores it. Click the second
+      notehead, press ArrowUp twice: head and fret number move (G to B, fret 3 to 7) and the
+      popover stays on the note. ♯, ♮, None each redraw and show as pressed. "Add note
+      above" selects the new note; "Delete note" removes it and closes the popover. Ctrl+Z
+      back to the start. With the sheet music off, the first correction shows the hint toast.
 - [ ] Browser console shows no errors.

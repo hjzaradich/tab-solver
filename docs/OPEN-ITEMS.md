@@ -70,6 +70,16 @@ why it matters. Remove a line when it is done.
 - **The sheet music is not printed or exported** — the text export and MusicXML export are unchanged; there is no picture or PDF of the page.
 - **Glyph positions are tuned for Segoe UI Symbol** — on a machine without it (not Windows) the clef falls back to a letter and the other music fonts in the list may sit a little off.
 
+## Corrections (`src/tabsolver/musicxml_edit.py`, `src/tabapp/corrections.py`)
+
+- **No note can be added where nothing sounds** — turning a rest into a note, or adding a note in an empty beat, needs a rhythm decision; today only chord notes can be added (`add_note`).
+- **No rhythm edits** — note values, dots, ties, tuplets and bar lines are not edited; that needs a notation program.
+- **One key and one clef for the whole part** — `set_key` and `set_clef` replace every key and staff-1 clef; a key or clef change in the middle of a piece cannot be made or kept.
+- **No per-staff clefs** — `set_clef` sets staff 1 only; other staves keep theirs.
+- **No double sharps or flats from the popover** — they are read, drawn and kept, but only ♯ ♭ ♮ and None can be set.
+- **A chord head's replacement takes its length** — deleting the first note of a chord whose next member has another length gives that member the deleted note's length (`_promote`), so time does not shift.
+- **Clef in force is decided per measure** — `set_clef` keeps positions under the clef that starts each measure; a clef change in the middle of a bar is taken as starting with that bar.
+
 ## Window (`src/tabapp/desktop.py`)
 
 - **`save_dialog` builds the export twice** (once for the name, once to write); add a name-only helper in `Session`.

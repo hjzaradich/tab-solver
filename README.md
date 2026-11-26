@@ -82,6 +82,38 @@ misread stands out. When the file has no clef, a grey treble clef is assumed (ho
 Not drawn yet: beams (each note gets its own flag), slurs, articulations, dynamics and
 lyrics. The switch is remembered for next time.
 
+## Fixing scanner mistakes
+
+Scans come back with mistakes: a lost clef or key signature, a notehead on the wrong line, a
+missed accidental, a smudge read as a note, a missed chord note. You can fix these in Tab
+Solver; every fix re-solves the tab. Turn on **Show sheet music** and **Show scan** to see
+what you are correcting next to the printed page (fixes also work with the sheet music off).
+
+**Set the key and clef first**, in the **Music** section of the left panel, then fix single
+notes:
+
+| Control | What it does |
+| --- | --- |
+| **Key signature** | One key signature for the whole piece. A note the scanner read as plain F becomes F♯ in a key of one sharp; a note printed with a natural stays natural. If every F, C and G sounds a semitone off after a scan, this is the fix |
+| **Clef** | Treble, treble sounding an octave lower (guitar) or bass, for the whole piece. Every note keeps its place on the staff, so its pitch changes. With Octave on Auto, guitar music sounds the same under "treble" and "treble, an octave lower": Auto already reads treble guitar music an octave down |
+| **Undo** / **Redo** | Step back and forward through your fixes (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z). "3 corrections" counts what can be undone |
+
+Click a note (its fret number or its notehead). Under its alternatives, **Fix this note**:
+
+| Control | What it does |
+| --- | --- |
+| **▲** / **▼** | Move the note up or down one line or space (keys: ArrowUp / ArrowDown while the note's window is open) |
+| **8va ▲** / **8va ▼** | Move it an octave (Shift+ArrowUp / Shift+ArrowDown) |
+| **♯ ♭ ♮** / **None** | Set or remove the accidental printed before it; the one it has now is highlighted. Later notes on the same line in that bar follow it, as in print |
+| **Add note above** / **Add note below** | Add a chord note a third above or below, with the same length |
+| **Delete note** | Remove the note (key: Delete). A lone note becomes a rest of the same length, so nothing else moves |
+
+After a move or an accidental change the window stays on the note; after adding, it moves to
+the new note. Pins follow their notes; a pin that no longer fits is removed with a message.
+Fixes do not change rhythm or bar lines: for those, use a notation program such as MuseScore.
+A project saved after fixing (**Export → Project file**) contains the fixed music, not the
+list of fixes; opening any file clears the undo history.
+
 ## Changing a note (pins)
 
 Click a fret number. A small window lists every place that note can be played, each with
@@ -259,8 +291,9 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1127 passed, 1 opt-in test deselected (2026-11-25, after the sheet-music review fixes; 134 s on a busy machine where the earlier 978-test suite took 135 s at the same time, about 68 s when quiet) |
-| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 30 s) |
+| Automated tests (`python -m pytest`) | 1276 passed, 1 opt-in test deselected, no warnings (2026-11-26, after the corrector; 97 s) |
+| Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |
+| Fixing scanner mistakes, by hand in a browser | Sample: key of 3 sharps drawn and the Cs and Gs re-fretted, undone; a note moved up twice by keyboard with the popover following it; ♯, ♮, None; add above, delete; Ctrl+Z back to the start; light and dark, 900 px. Real scan of the test page: a note moved up and back; treble-8 clef (tab unchanged on Octave Auto, an octave lower on "As written") |
 | **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |
 | Built `TabSolver.exe`: `--selftest` and `--window-selftest` | Both passed (exe 4.5 MB, folder 23.1 MB; rebuilt after the final fix wave) |
@@ -281,8 +314,8 @@ curved. Expect rough edges there, and see
 - `TabSolver.exe` is not code-signed, so Windows SmartScreen may warn on the first start
   ("More info" → "Run anyway").
 - Only barres with the index finger are considered.
-- Mistakes the scanner makes are fixed in a notation program (export MusicXML, correct it,
-  open it again), not in Tab Solver.
+- Scanner mistakes in pitch (key, clef, single notes) are fixed in Tab Solver; mistakes in
+  rhythm or bar lines need a notation program (export MusicXML, correct it, open it again).
 
 ## More documentation
 

@@ -109,7 +109,23 @@ of the piece (from the publisher, MuseScore or IMSLP) is better than any photo.
 Scanners make mistakes (wrong rhythms, missed accidentals). Use **Show scan** to compare,
 and switch on **Show sheet music**: the staff above the tab is redrawn from what the
 scanner read, so a misread note, rhythm or accidental shows up next to the printed page.
-Export MusicXML, fix it in a notation program such as MuseScore, and open the fixed file.
+Fix pitches in Tab Solver (README, "Fixing scanner mistakes": key and clef in the **Music**
+section, single notes under **Fix this note**). Rhythm and bar lines: export MusicXML, fix
+it in a notation program such as MuseScore, and open the fixed file.
+
+### Every F, C and G sounds a semitone flat after a scan
+
+The scanner lost the key signature (A major, three sharps, here). Choose the key in **Key
+signature** (Music section of the left panel): every note printed without a sign then takes
+the key's sharp or flat, and notes printed with a natural stay natural. If only a few notes
+are wrong, fix those with **Fix this note** instead. Ctrl+Z undoes.
+
+### A correction is refused
+
+The message says why: "That chord already has this note." (add a note to another line),
+"A note cannot be added to a grace note.", "That note cannot go any lower/higher.",
+"This piece cannot be corrected here." (the sheet music of the piece could not be read; see
+"The sheet music does not appear" below).
 
 ### The sheet music has no clef or key signature, or the wrong one
 
@@ -117,9 +133,10 @@ The staff shows the file as written. A grey treble clef (its tooltip says "No cl
 file; treble clef assumed") means the file has no clef: in a scan, the scanner did not
 recognise it (a notice after the scan says so too). A missing or wrong key signature, or
 missing time signature, likewise means the scanner did not read it; the notes are then often
-spelled or placed wrongly too. Scan a sharper, larger picture, or fix the MusicXML in a
-notation program. Clef changes after the first clef are not drawn (the first clef is used
-for the whole piece).
+spelled or placed wrongly too. Set the clef and key signature in the **Music** section
+(every note keeps its place on the staff), or scan a sharper, larger picture. Clef changes
+after the first clef are not drawn (the first clef is used for the whole piece); choosing a
+clef replaces them all.
 
 ### The sheet music does not appear
 
