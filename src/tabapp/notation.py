@@ -1,0 +1,270 @@
+"""What the sheet-music staff above the tab shows, decided from a part as printed.
+
+``build_notation`` turns a ``tabsolver.musicxml.Notation`` (the file as written) into
+plain, JSON-ready drawing instructions: the clef, the key-signature positions for that
+clef, and for every written note its staff position, notehead, stem, flags, dots,
+accidental and tie; for every rest its row; for every measure the key in force and the
+signatures that start there. ``viewmodel.build_score_view`` merges these into the tab's
+columns. Pure functions, no I/O; the page only turns the numbers into pixels.
+
+Staff positions count diatonic steps: 0 is the bottom line, 4 the middle line, 8 the
+top line; negative and above-8 positions need ledger lines.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Iterable, Sequence
+
+from tabsolver.musicxml import Notation, WrittenMeasure, WrittenNote
+
+__all__ = ["NotationData", "build_notation", "clef_view", "key_positions", "staff_position"]
+
+Clef = tuple[str, int, int]  # (sign, line, octave_change), as WrittenMeasure.clef
+
+_STEPS = "CDEFGAB"
+# The note each clef sign marks with its line: G clef G4, F clef F3, C clef C4.
+_REFERENCE = {"G": ("G", 4), "F": ("F", 3), "C": ("C", 4)}
+_TREBLE: Clef = ("G", 2, 0)
+_ASSUMED_LABEL = "No clef in the file; treble clef assumed"
+_CLEF_NAMES = {("G", 2): "Treble clef", ("G", 1): "French violin clef", ("F", 4): "Bass clef",
+               ("F", 3): "Baritone clef", ("F", 5): "Sub-bass clef", ("C", 1): "Soprano clef",
+               ("C", 2): "Mezzo-soprano clef", ("C", 3): "Alto clef", ("C", 4): "Tenor clef",
+               ("C", 5): "Baritone clef"}
+_FLAGS = {"eighth": 1, "16th": 2, "32nd": 3, "64th": 4}
+_ACCIDENTAL_OF_ALTER = {0: "natural", 1: "sharp", -1: "flat", 2: "double-sharp", -2: "double-flat"}
+_SHARP_ORDER = "FCGDAEB"
+_FLAT_ORDER = "BEADGCF"
+# Key-signature positions on a treble staff (the usual engraving), and the tenor clef's
+# sharps, which follow their own pattern so that none goes above the staff.
+_TREBLE_SHARPS = (8, 5, 9, 6, 3, 7, 4)
+_TREBLE_FLATS = (4, 7, 3, 6, 2, 5, 1)
+_TENOR_SHARPS = (2, 6, 3, 7, 4, 8, 5)
+_MIDDLE_LINE = 4
+
+
+@dataclass(frozen=True)
+class NotationData:
+    """Everything the page needs to draw one part's sheet music; plain JSON-ready values.
+
+    ``heads`` has one dict per written note, in the order of ``Notation.notes``:
+    ``note_id``, ``onset`` (Fraction), ``measure``, ``beat`` (Fraction), ``starts`` (True
+    for the element that starts its note; False for one that only continues a tie),
+    ``position``, ``head``, ``stem``, ``stem_span``, ``flags``, ``dots``, ``accidental``,
+    ``tie_out`` and ``grace``. ``rests``: ``onset``, ``measure``, ``beat``, ``kind``,
+    ``dots``, ``row``, ``whole_measure``. ``measures``: ``number``, ``onset``, ``length``
+    (Fractions), ``key``, ``key_change``, ``time``.
+    """
+    clef: dict
+    key_positions: dict
+    heads: tuple[dict, ...]
+    rests: tuple[dict, ...]
+    measures: tuple[dict, ...]
+
+
+def staff_position(step: str, octave: int, clef: Clef) -> int:
+    """Diatonic staff position of a written pitch on ``clef``: 0 bottom line, 8 top line."""
+    sign, line, octave_change = clef
+    ref_step, ref_octave = _REFERENCE[sign]
+    return (_diatonic(step, octave) - _diatonic(ref_step, ref_octave + octave_change)
+            + 2 * (line - 1))
+
+
+def _diatonic(step: str, octave: int) -> int:
+    return octave * 7 + _STEPS.index(step)
+
+
+def _usable(clef: Clef | None) -> bool:
+    # Percussion, TAB and "none" clefs say nothing about pitch on a five-line staff.
+    return clef is not None and clef[0] in _REFERENCE and 1 <= clef[1] <= 5
+
+
+def _first_clef(measures: Iterable[WrittenMeasure]) -> Clef | None:
+    """The piece's first usable staff-1 clef; later clef changes are not drawn (first version)."""
+    return next((m.clef for m in measures if _usable(m.clef)), None)
+
+
+def clef_view(measures: Sequence[WrittenMeasure]) -> dict:
+    """The clef to draw on every system: the first one in the piece, else an assumed treble."""
+    clef = _first_clef(measures)
+    if clef is None:
+        return {"sign": "G", "line": 2, "octave_change": 0, "assumed": True, "label": _ASSUMED_LABEL}
+    sign, line, change = clef
+    label = _CLEF_NAMES.get((sign, line), f"{sign} clef on line {line}")
+    if change < 0:
+        label += ", sounding an octave lower" if change == -1 else f", sounding {-change} octaves lower"
+    elif change > 0:
+        label += ", sounding an octave higher" if change == 1 else f", sounding {change} octaves higher"
+    return {"sign": sign, "line": line, "octave_change": change, "assumed": False, "label": label}
+
+
+def key_positions(clef: Clef) -> dict:
+    """Staff positions of the sharps and flats of a key signature on ``clef``, in order."""
+    # The treble pattern moved by the clef's offset, folded so it stays near the staff.
+    offset = (staff_position("F", 5, clef) - staff_position("F", 5, _TREBLE)) % 7
+    if offset > 3:
+        offset -= 7
+    if offset == 1:  # the tenor clef: its sharps have their own pattern
+        sharps = list(_TENOR_SHARPS)
+    else:
+        sharps = [p + offset if p + offset <= 10 else p + offset - 7 for p in _TREBLE_SHARPS]
+    flats = [p + offset if p + offset <= 10 else p + offset - 7 for p in _TREBLE_FLATS]
+    return {"sharps": sharps, "flats": flats}
+
+
+def _key_alterations(fifths: int) -> dict[str, int]:
+    """Step -> alteration that the key signature ``fifths`` applies to every octave."""
+    if fifths >= 0:
+        return {step: 1 for step in _SHARP_ORDER[:min(fifths, 7)]}
+    return {step: -1 for step in _FLAT_ORDER[:min(-fifths, 7)]}
+
+
+def _voice_order(voice: str) -> tuple:
+    # Numeric voices sort as numbers ("9" before "10"); anything else after them, as text.
+    return (0, int(voice), "") if voice.isdigit() else (1, 0, voice)
+
+
+def _measure_of(onsets: list[Fraction], onset: Fraction) -> int:
+    """Index of the measure that holds ``onset``: the last one starting at or before it."""
+    index = 0
+    for i, start in enumerate(onsets):
+        if start <= onset:
+            index = i
+        else:
+            break
+    return index
+
+
+def build_notation(notation: Notation) -> NotationData:
+    """Every drawing decision for ``notation``: clef, key positions, heads, rests, measures."""
+    clef = _first_clef(notation.measures) or _TREBLE
+    measure_onsets = [m.onset for m in notation.measures]
+    notes_in = [_measure_of(measure_onsets, w.onset) for w in notation.notes]
+    rests_in = [_measure_of(measure_onsets, r.onset) for r in notation.rests]
+
+    # Voices per measure decide stems (two voices: first up, the rest down) and rest rows.
+    voices: dict[int, set[str]] = {}
+    for w, m in zip(notation.notes, notes_in):
+        voices.setdefault(m, set()).add(w.voice)
+    for r, m in zip(notation.rests, rests_in):
+        voices.setdefault(m, set()).add(r.voice)
+    first_voice = {m: min(vs, key=_voice_order) for m, vs in voices.items() if len(vs) > 1}
+
+    measures = _measure_views(notation.measures)
+    positions = [staff_position(w.step, w.octave, clef) for w in notation.notes]
+    stems, spans = _stems(notation.notes, notes_in, positions, first_voice)
+    accidentals = _accidentals(notation, notes_in, measures)
+
+    heads = []
+    for i, w in enumerate(notation.notes):
+        heads.append({
+            "note_id": w.note_id, "onset": w.onset, "measure": w.measure, "beat": w.beat,
+            # Element i starts its note when the note's id is its own index (ids are the
+            # index of a chain's first element among the part's pitched notes).
+            "starts": w.note_id == i,
+            "position": positions[i],
+            "head": "filled" if w.grace else ("whole" if w.kind == "whole" else
+                                              "half" if w.kind == "half" else "filled"),
+            "stem": stems[i],
+            "stem_span": spans[i],
+            "flags": 1 if w.grace else _FLAGS.get(w.kind, 0),
+            "dots": 0 if w.grace else w.dots,
+            "accidental": accidentals[i],
+            "tie_out": w.tie_start,
+            "grace": w.grace,
+        })
+
+    rests = []
+    for r, m in zip(notation.rests, rests_in):
+        if m in first_voice:
+            row = "upper" if r.voice == first_voice[m] else "lower"
+        else:
+            row = "middle"
+        rests.append({"onset": r.onset, "measure": r.measure, "beat": r.beat, "kind": r.kind,
+                      "dots": r.dots, "row": row, "whole_measure": r.whole_measure})
+
+    return NotationData(clef_view(notation.measures), key_positions(clef), tuple(heads),
+                        tuple(rests), tuple(measures))
+
+
+def _measure_views(measures: Sequence[WrittenMeasure]) -> list[dict]:
+    """Per measure: the key in force (0 before any), whether a key starts there, its time."""
+    views = []
+    key = 0
+    for i, m in enumerate(measures):
+        if m.key is not None:
+            key = m.key
+        views.append({"number": m.number, "onset": m.onset, "length": m.length, "key": key,
+                      # The first measure always shows its key (possibly none: C major).
+                      "key_change": i == 0 or m.key is not None,
+                      "time": list(m.time) if m.time is not None else None})
+    return views
+
+
+def _stems(notes: Sequence[WrittenNote], notes_in: list[int], positions: list[int],
+           first_voice: dict[int, str]) -> tuple[list[str | None], list[int | None]]:
+    """Stem direction and stem span per written note.
+
+    The notes of one chord (same measure, onset, voice, grace and note value) share one
+    stem. Its direction: the file's, if any note of the chord gives one; else, in a
+    measure with several voices, up for the first voice and down for the others; else
+    away from the head furthest from the middle line (equally far: down). The note at
+    the stem's root draws it, with ``stem_span`` = how many positions it passes over the
+    other heads; the others get ``stem_span`` None. Whole notes have no stem.
+    """
+    groups: dict[tuple, list[int]] = {}
+    for i, w in enumerate(notes):
+        groups.setdefault((notes_in[i], w.onset, w.voice, w.grace, w.kind, w.dots), []).append(i)
+    stems: list[str | None] = [None] * len(notes)
+    spans: list[int | None] = [None] * len(notes)
+    for (measure, _, voice, _, kind, _), members in groups.items():
+        if kind == "whole" and not notes[members[0]].grace:
+            continue
+        given = next((notes[i].stem for i in members if notes[i].stem is not None), None)
+        if given is not None:
+            direction = given
+        elif measure in first_voice:
+            direction = "up" if voice == first_voice[measure] else "down"
+        else:
+            low = min(positions[i] for i in members)
+            high = max(positions[i] for i in members)
+            direction = "up" if _MIDDLE_LINE - low > high - _MIDDLE_LINE else "down"
+        ordered = sorted(members, key=lambda i: positions[i])
+        root = ordered[0] if direction == "up" else ordered[-1]
+        for i in members:
+            stems[i] = direction
+        spans[root] = positions[ordered[-1]] - positions[ordered[0]]
+    return stems, spans
+
+
+def _accidentals(notation: Notation, notes_in: list[int], measures: list[dict]) -> list[str | None]:
+    """The accidental to draw before each written note.
+
+    A file that prints accidentals is followed exactly. Otherwise they are derived: in
+    each measure, per (step, octave), the alteration in force starts from the key
+    signature; a note whose alteration differs gets the sign for its own and changes
+    what is in force for the rest of the measure. A note that only continues a tie gets
+    none and changes nothing.
+    """
+    notes = notation.notes
+    if notation.has_printed_accidentals:
+        return [w.accidental for w in notes]
+    result: list[str | None] = [None] * len(notes)
+    in_force: dict[tuple[str, int], int] = {}
+    current = -1
+    # Time order within a measure; document order breaks ties (voices come after a <backup>).
+    for i in sorted(range(len(notes)), key=lambda i: (notes_in[i], notes[i].onset, i)):
+        w = notes[i]
+        if notes_in[i] != current:
+            current = notes_in[i]
+            key = _key_alterations(measures[current]["key"]) if measures else {}
+            in_force = {}
+        if w.note_id != i:  # continues a tie
+            continue
+        spot = (w.step, w.octave)
+        alteration = in_force.get(spot, key.get(w.step, 0))
+        if w.alter != alteration:
+            result[i] = _ACCIDENTAL_OF_ALTER.get(w.alter)
+            in_force[spot] = w.alter
+    return result
