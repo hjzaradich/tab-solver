@@ -126,6 +126,43 @@ row". Each cause was confirmed by running Audiveris 5.11 by hand and reading its
 | S9 | 2026-11-26 | Tried and not adopted: doubling the picture's size before scanning (the clef was then read as a bass clef without the looser settings, and more bar lines were missed with them); Audiveris' `fingerings` and `frets` switches (no difference); a lower `StaffProjector.barThreshold` (found a bar line that is not there). | Measured on the owner's photo. | n/a |
 | S10 | 2026-11-26 | Tried and not adopted: straightening the picture before scanning (the owner's suggestion). A script took Audiveris' own black-and-white picture and staff-line points from the second reading's `.omr` book (`sheet#1/BINARY.png`, `<staff><lines><line><point>` in `sheet#1/sheet#1.xml`), moved every pixel column up or down so each staff's middle became level (natural spline through the points, shifts blended between staves), and scanned the result. | The picture looked right (staves level, largest shift 29 pixels) but read no better than the second reading of the bent picture: 15 bars and 95 notes with normal settings (first clef read as an octave-lower treble clef, no key), 17 bars and 103 notes with the looser bar-line setting (one bar line that is not there), against 16 bars and 102 notes. Blending pixels while shifting made it much worse (66 notes, wrong clefs): the staff lines are 1 to 2 pixels thick. What limits this photo is its size (1255 x 945, staff lines 11 pixels apart), not the bend, which the second reading already follows. | n/a |
 
+## A second scanner: homr (2026-11-27)
+
+The owner asked whether scanning could be improved further, suggesting that bars which do
+not add up to the time signature could be "some sign to look more carefully". Measured on
+their phone photo (16 bars, 110 printed notes, read by eye from enlarged pieces of the
+photo; a note counts as right when its bar, its start within the bar, its letter and its
+octave match the print):
+
+| | Audiveris 5.11 (second reading) | homr 0.7.1 |
+| --- | --- | --- |
+| Notes in the right place | 87 of 110 | 109 of 110 |
+| Notes not in the print | 15 | 0 |
+| Bars fully right | 13 of 16 | 15 of 16 |
+| Key signature | 1 sharp (wrong) | 3 sharps (right) |
+| Time | 45 to 60 s | 37 s |
+
+homr's one miss was the last melody note of bar 6, read as part of the "f" printed under it;
+it also gave two wrong accidentals (a B flat in bar 8, an F natural in bar 14), which the
+count above ignores. Six Audiveris readings of the photo with different staff-line and
+bar-line settings all got the same bars wrong in the same way, so reading again with the same
+program does not help. On the synthetic test page both programs read all 8 notes.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| H1 | 2026-11-27 | homr is a second scanning program beside Audiveris, run as a separate process (`find_homr`, `homr_command`, `transcribe_homr` in `src/tabapp/scan.py`). | The measurement above. Running it as a program keeps `tabapp` free of its 450 MB of packages and models and of its AGPL-3.0 licence (the same arrangement as Audiveris). | Low: delete the three functions and the setting. |
+| H2 | 2026-11-27 | The owner's choice: the app finds a homr the user installed ("like Audiveris"); it has no install button. homr lives in `%LOCALAPPDATA%\Programs\homr` (a Python environment; three commands in the README). | The app is for this computer. An install button would be about a day more work and the app's first download from the internet. | Medium: an installer in the app. |
+| H3 | 2026-11-27 | With the setting on Automatic, homr reads pictures first and Audiveris reads PDFs first (`_AUTO_ORDER`, `engine_order`). | homr was far better on the photo and equal on the clean page. It reads one staff at a time and was tried on one single-page PDF only; Audiveris is built for whole scores. | Low: one dict. |
+| H4 | 2026-11-27 | The other program is the fallback: when the first raises `ScanError`, the second reads the file (`first_reading`), a notice says so, and if both fail the error shown is the second one's. | A player with both installed should get the piece whenever either can read it. The last program tried is the one whose message the player reads. | Low. |
+| H5 | 2026-11-27 | The setting **Read pages with** (Automatic / Always homr / Always Audiveris; `Settings.scan_engine`). A forced program has no fallback. | The order rests on one photo; the player must be able to overrule it, and to compare the two programs on a page. | Low. |
+| H6 | 2026-11-27 | The choice travels over HTTP as `POST /api/scan-engine {"engine": …}`; a program's location still only through the bridge (`Bridge.choose_scanner(engine)`). `/api/scanner` stays unrouted. | The rule that no route takes a path (it would let a web page point the app at a program to run) is kept; one of three fixed words is harmless. | Low. |
+| H7 | 2026-11-27 | homr gets its own copy of the page in `scan-N/homr/`, which is also its output folder; it is run with `--no-title`. | homr writes its result, a "teaser" picture and (for a PDF) a PNG next to its input. The title search costs seconds and the app shows the file name. | Low. |
+| H8 | 2026-11-27 | Bars of a SCANNED piece that do not add up to the time signature are marked "≠" above the tab and named in the Problems panel (`src/tabapp/barcheck.py`, `moments[].bar_check`, `score.hints`). | The owner's idea, checked on their photo: in homr's reading it marks bar 6, the one bar with a missing note. Scans only, because a file from a notation program may leave a second voice unfinished on purpose. | Low: one module, one view key. |
+| H9 | 2026-11-27 | A bar where a voice only stops early while every complete voice rests is named ("probably only a rest was not read") but not marked. | Printed music gives each voice its own rest and scanners often read one of the two: in homr's reading of the photo that was bars 8 and 16, where every note is right. Three marks of which one is real would teach the player to ignore them. | Low: `_rest_only`. |
+| H10 | 2026-11-27 | The app never repairs a bar that does not add up. | A bar one beat short may lack a rest, a dot or a note; a wrong guess is harder to see than a marked bar. Same spirit as the solver's rule never to drop, move or re-pitch a note. | n/a |
+| H11 | 2026-11-27 | Tried and not adopted: reading a page with both programs and keeping, per bar, the reading that adds up. | With 109 of 110 notes right, homr alone leaves little to gain on the one photo available, and aligning two readings whose bar counts differ is a project of its own. Listed in OPEN-ITEMS. | n/a |
+| H12 | 2026-11-27 | No test finds a homr installed on the developer's computer: `_no_real_homr` in `tests/app/conftest.py` lets a session see only a homr a test configures. | homr reads pictures first, so the real program would otherwise run in every scan test of a picture. | Low. |
+
 ## Sheet music above the tab (2026-11-25)
 
 The owner asked for "a setting where it shows the tab alongside the sheet music (not the

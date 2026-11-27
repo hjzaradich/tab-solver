@@ -36,7 +36,7 @@ Click **Open…** (or drag a file onto the window), or **Try the sample piece**.
 | File | What happens |
 | --- | --- |
 | MusicXML: `.musicxml`, `.xml`, `.mxl` | Read straight away. Export it from MuseScore, Sibelius, Finale, Dorico and others |
-| Scan: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.bmp` | Read by the separate program Audiveris (see [Scanning](#scanning)) |
+| Scan: `.pdf`, `.png`, `.jpg`, `.jpeg`, `.tif`, `.tiff`, `.bmp` | Read by one of the separate programs homr or Audiveris (see [Scanning](#scanning)) |
 | Project: `.tabproj` | Your saved work: the piece, instrument, part and pins |
 
 If the file has several parts (say flute and guitar), a **Part** picker appears in the
@@ -184,20 +184,61 @@ music is written at the pitch it sounds (for example a ukulele or mandolin part)
 
 ## Scanning
 
-Scans are read by **Audiveris**, a free program you install separately (it is large and has
-its own licence, so it is not included).
+Scans are read by one of two free programs that you install separately (they are large and
+have their own licences, so they are not included). One is enough; with both, each reads
+what it reads best.
 
-1. Download the Windows installer from <https://github.com/Audiveris/audiveris/releases/latest>
-   (the **Scanner…** dialog, at the bottom of the Instrument panel, has a "Get Audiveris"
-   link to that page) and install it with the default settings.
-2. Open a PDF or image in Tab Solver. A banner shows progress ("Finding the staves…",
-   "Reading the notes…"). A scan takes about 15 seconds for a single-staff page; full
-pages take longer (not measured).
-3. When it finishes, the tab appears. **Show scan** puts the original page next to it.
+| Program | Reads best | Size | How to get it |
+| --- | --- | --- | --- |
+| **homr** | Photos of sheet music, also bent or tilted pages | about 450 MB | Three commands, below |
+| **Audiveris** | PDFs and clean, flat scans | about 200 MB | A Windows installer |
 
-Tab Solver finds Audiveris in the usual install folders. If you installed it elsewhere,
-open **Scanner…** → **Choose location…** and pick `Audiveris.exe` (only in the app window;
-in a browser, set the environment variable `AUDIVERIS_EXE` to its full path).
+On the one phone photo both were tried on (16 bars, 110 notes), homr put 109 notes in the
+right place and Audiveris 87.
+
+**Installing homr.** It is a Python package, so it needs Python 3.11 or newer
+(<https://www.python.org/downloads/>). In PowerShell:
+
+```
+py -m venv "$env:LOCALAPPDATA\Programs\homr"
+& "$env:LOCALAPPDATA\Programs\homr\Scripts\python.exe" -m pip install "homr[cpu]==0.7.1"
+& "$env:LOCALAPPDATA\Programs\homr\Scripts\homr.exe" --init
+```
+
+The second command downloads about 125 MB and the third homr's model files, about 150 MB
+more. 0.7.1 is the version Tab Solver was tested with. To remove homr, delete the folder
+`%LOCALAPPDATA%\Programs\homr`.
+
+**Installing Audiveris.** Download the Windows installer from
+<https://github.com/Audiveris/audiveris/releases/latest> and install it with the default
+settings.
+
+**Scanning.**
+
+1. Open a PDF or picture in Tab Solver. A banner shows progress ("Finding the staves…",
+   "Reading row 2…"). A one-row page takes about 10 seconds with homr and 15 with
+   Audiveris; a phone photo of three rows took about 40 seconds with homr.
+2. When it finishes, the tab appears. **Show scan** puts the original page next to it.
+
+**Which program reads a file.** The **Scanner…** dialog, at the bottom of the Instrument
+panel, shows whether each program was found and has the setting **Read pages with**:
+
+- **Automatic** (the default): homr reads pictures and Audiveris reads PDFs. If the first
+  one fails, or is not installed, the other one reads the file, and a notice says so.
+- **Always homr** / **Always Audiveris**: only that program is ever tried.
+
+Tab Solver finds both programs in their usual folders. If one is somewhere else, open
+**Scanner…** → **Choose location…** next to it and pick `homr.exe` or `Audiveris.exe` (only
+in the app window; in a browser, set the environment variable `HOMR_EXE` or `AUDIVERIS_EXE`
+to its full path).
+
+**Bars that do not add up.** In a scanned piece Tab Solver adds up every bar. A bar whose
+notes and rests do not fill it (3 beats in 4/4, say) gets **≠** after its number above the
+tab, and the Problems panel names those bars: a note or a rest was probably missed or
+misread there, so compare them with **Show scan** first. Where a voice merely stops early
+while the other voice rests, probably only a rest was not read; such bars are named but not
+marked, because the tab is not affected. The check cannot see a wrong pitch or a note missing
+from inside a chord.
 
 Scanners make mistakes. Tab Solver does not edit notes: export **MusicXML**, fix the notes in
 a notation program such as MuseScore, and open the fixed file. Clean, straight, printed
@@ -226,7 +267,7 @@ In the app window you choose where to save; in a browser the file goes to Downlo
 
 | What | Where |
 | --- | --- |
-| Settings (last instrument, scanner and MuseScore locations, Show sheet music) | `%APPDATA%\TabSolver\settings.json` |
+| Settings (last instrument, scanner and MuseScore locations, which scanner reads pages, Show sheet music) | `%APPDATA%\TabSolver\settings.json` |
 | Log (every error, with details) | `%APPDATA%\TabSolver\logs\app.log` (plus up to 3 older ones, `app.log.1`…) |
 | Temporary copies of open files | a `tabsolver-…` folder in `%TEMP%`, removed when the app closes |
 
@@ -320,6 +361,7 @@ Presets:
 | Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
 | **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner. After the review fixes: the banner appears at once, corrections are disabled with the reason (ArrowUp does nothing) while MuseScore has the piece and after a load until **Done**; **Done without loading** gives "Changes saved in MuseScore were not loaded." |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |
+| Real scan with homr 0.7.1 (`python -m pytest -m realhomr`) | Passed on the same staff (8 notes read correctly). On the owner's phone photo: 109 of 110 notes in the right place, key signature right, 37 s (2026-11-27) |
 | Fixing scanner mistakes, by hand in a browser | Sample: key of 3 sharps drawn and the Cs and Gs re-fretted, undone; a note moved up twice by keyboard with the popover following it; ♯, ♮, None; add above, delete; Ctrl+Z back to the start; light and dark, 900 px. Real scan of the test page: a note moved up and back; treble-8 clef (tab unchanged on Octave Auto, an octave lower on "As written") |
 | **Show sheet music**, by hand in a browser | Sample and the scanned test page drawn correctly in light and dark mode at 1400 and 900 px; notehead click opens the popover; the tab with the switch off is unchanged |
 | Window self-test from source (`--window-selftest`) | Passed: window opens, page and bridge work, sample drawn |

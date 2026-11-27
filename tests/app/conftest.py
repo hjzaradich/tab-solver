@@ -20,16 +20,22 @@ def _temp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_real_homr(monkeypatch):
+def _no_real_homr():
     """Safety net: a session never finds a homr installed on this computer, only one a test
     configures (``Settings(homr_path=...)``). WHY: with the real program found, every scan
-    test of a picture would run it first (it reads pictures before Audiveris does)."""
+    test of a picture would run it first (it reads pictures before Audiveris does).
+
+    WHY its own MonkeyPatch and not the ``monkeypatch`` fixture: some tests call
+    ``monkeypatch.undo()`` half-way, which would take this net away with their own patches.
+    """
     from pathlib import Path
 
     def only_configured(configured: str = ""):
         return Path(configured) if configured and Path(configured).is_file() else None
 
-    monkeypatch.setattr("tabapp.session.find_homr", only_configured)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("tabapp.session.find_homr", only_configured)
+        yield
 
 
 @pytest.fixture(autouse=True)

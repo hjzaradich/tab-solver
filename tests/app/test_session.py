@@ -715,10 +715,10 @@ def test_a_failing_notation_merge_still_shows_the_tab(session, monkeypatch, capl
 
     real = session_module.build_score_view
 
-    def merge_fails(score, solution, inst, pins, notation=None):
+    def merge_fails(score, solution, inst, pins, notation=None, **more):
         if notation is not None:
             raise RuntimeError("merge bug")
-        return real(score, solution, inst, pins, notation)
+        return real(score, solution, inst, pins, notation, **more)
 
     monkeypatch.setattr(session_module, "build_score_view", merge_fails)
     caplog.set_level(logging.INFO, logger="tabapp")

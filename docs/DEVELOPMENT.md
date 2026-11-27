@@ -38,7 +38,9 @@ Without pywebview the app still runs; it opens in your browser instead of a wind
 
 Other optional tools: `pyinstaller` (build only, installed by the build script), Node.js
 (only to syntax-check the JavaScript in `tests/app/test_web_assets.py`; skipped without it),
-Audiveris 5.x (scanning; the normal tests use a stand-in, `tests/app/fake_audiveris.py`),
+Audiveris 5.x and homr 0.7.x (scanning; the normal tests use stand-ins,
+`tests/app/fake_audiveris.py` and `tests/app/fake_homr.py`; homr's install commands are in
+the README),
 MuseScore Studio 4 (**Edit in MuseScore**; the normal tests use `tests/app/fake_musescore.py`).
 
 ## Running the tests
@@ -47,7 +49,7 @@ MuseScore Studio 4 (**Edit in MuseScore**; the normal tests use `tests/app/fake_
 python -m pytest
 ```
 
-About 1100 tests, about 70 s on a quiet machine (twice that when it is busy). No network, no Audiveris, no pywebview, no display needed.
+About 1570 tests, about 2 minutes. No network, no Audiveris, no homr, no pywebview, no display needed.
 Run it before and after every change. Useful variants:
 
 ```
@@ -55,14 +57,16 @@ python -m pytest tests/test_solver.py -q
 python -m pytest -k pin -q
 python -m pytest --durations=15
 python -m pytest -m realscan -v
+python -m pytest -m realhomr -v
 python -m pytest -m realmusescore -v
 ```
 
-The last two run the opt-in tests. `tests/app/test_scan_real.py` scans
+The last three run the opt-in tests. `tests/app/test_scan_real.py` scans
 `tests/fixtures/scan_page.png` with the real Audiveris (about 15 s; skipped when Audiveris is
-not installed). `tests/app/test_musescore_real.py` converts the study to `.mscz` and back with
+not installed) and `tests/app/test_homr_real.py` with the real homr (about 10 s; skipped when
+homr is not installed). `tests/app/test_musescore_real.py` converts the study to `.mscz` and back with
 the real MuseScore and checks the 15 pitches (about 15 s; it never opens MuseScore's window;
-skipped when MuseScore is not found). The default run deselects both (`addopts` in
+skipped when MuseScore is not found). The default run deselects all three (`addopts` in
 `pyproject.toml`).
 
 ## Running the app from source
@@ -149,7 +153,12 @@ To release a new version: change `__version__` in `src/tabapp/__init__.py` and `
 - Scans are tested with `tests/app/fake_audiveris.py` (behaviour chosen by the input file
   name: `fail`, `empty`, `slow`, `two`, `preview` for the salvage run, `nostaff`, `curved…` for
   the second reading of a page that bends, `lost` for a bar Audiveris drops), passed
-  as `Session(scan_command=..., scan_export_command=...)`.
+  as `Session(scan_command=..., scan_export_command=...)`, and with `tests/app/fake_homr.py`
+  (`--mode` names containing `nohomr` fail, `homrslow` sleep), passed as
+  `Session(scan_homr_command=...)`. A program is "installed" for a test by pointing
+  `Settings(audiveris_path=..., homr_path=...)` at any existing file (`sys.executable`).
+  WHY the `_no_real_homr` safety net in `tests/app/conftest.py`: a homr installed on the
+  developer's computer would otherwise read every test picture before the fake Audiveris.
 - The MuseScore hand-off is tested with `tests/app/fake_musescore.py`, passed as
   `Session(musescore_convert_command=..., musescore_open_command=...)` with
   `Settings(musescore_path=sys.executable)` so it counts as found. `python fake_musescore.py
@@ -351,26 +360,42 @@ Corrections change written symbols and let the pitches be derived again; keep it
 
 ### …support another scan engine
 
-The engine is a command line that turns a page into MusicXML files in a folder.
+An engine is a command line that turns a page into MusicXML files in a folder. There are two
+today (homr and Audiveris); homr, the second one added, is the model for a third.
 
-1. `src/tabapp/scan.py`: write `<engine>_command(exe, src, out_dir) -> list[str]` and a
-   finder like `find_audiveris`. `run_scan` already runs any command, collects
-   `*.mxl/*.musicxml/*.xml` below `out_dir`, applies the time limit and kills the process
-   tree. Adapt `progress_message` (it reads Audiveris "StepMonitoring" lines) or return
-   `None` to keep the text.
+1. `src/tabapp/scan.py`: add the id and name to `ENGINE_NAMES` and the id to
+   `ENGINE_CHOICES`; write `<engine>_command(exe, src) -> list[str]`, a finder like
+   `find_homr`, and `transcribe_<engine>` returning a `ScanResult`. `run_scan` already runs
+   any command, collects `*.mxl/*.musicxml/*.xml` below a folder, applies the time limit
+   and kills the process tree. Teach `progress_message` the program's log lines (or return
+   `None` to keep the text). Put the program into `_AUTO_ORDER` where it belongs: the order
+   is the order of trust for that kind of file, and each later program is a fallback.
    The second reading and the salvage run in `transcribe` are Audiveris-specific (they read
-   Audiveris' log, its `.omr` book and use its `-constant` options); another engine simply
-   never triggers them.
-2. `src/tabapp/session.py`: `Session(scan_command=...)` already accepts the command builder
-   (it must take `curved=` and `sheets=` keywords, as `audiveris_command` does).
-   Choosing the engine means changing `_start_scan` (which calls `find_audiveris`) and the
-   `scanner` part of `view()` (`AUDIVERIS_URL`, `_NO_SCANNER`), plus `Settings` if the
-   location must be remembered.
-3. Page: the scanner dialog in `index.html` and `fillScannerDialog` in `app.js` say
-   "Audiveris"; `Bridge.open_external` allows only `AUDIVERIS_URL`.
-4. Tests: `tests/app/test_scan.py`, `tests/app/test_session_scan.py` (stand-in engine
-   `tests/app/fake_audiveris.py`), plus a `realscan`-marked test like
-   `tests/app/test_scan_real.py`.
+   Audiveris' log, its `.omr` book and use its `-constant` options).
+2. `src/tabapp/settings.py`: a `<engine>_path` field (`Session.set_scanner_path` stores a
+   location under that name).
+3. `src/tabapp/session.py`: a command-builder argument for `Session` (tests pass a fake),
+   an entry in `_scanner_programs`, an `_<engine>_attempt` used by `_start_scan`, and the
+   texts in `_SCANNER_ABOUT`, `_SCANNER_LINKS` and `_ENGINE_LABELS`. A program that writes
+   next to its input needs its own copy of the page in its own folder, as homr has.
+4. `src/tabapp/desktop.py`: add the program's web page to `_EXTERNAL_URLS`. The page itself
+   needs no change: the Scanner dialog is built from `scanner.programs` and
+   `scanner.choices`.
+5. Tests: `tests/app/test_scan.py`, `tests/app/test_session_scan.py` (stand-ins
+   `tests/app/fake_audiveris.py`, `tests/app/fake_homr.py`), a safety net like
+   `_no_real_homr` in `tests/app/conftest.py`, plus an opt-in test like
+   `tests/app/test_homr_real.py` with its marker in `pyproject.toml`.
+6. Docs: the view keys in [API.md](API.md) (checked by `tests/test_docs.py`), the README's
+   Scanning section, [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+
+### …change which bars are marked as not adding up
+
+`uneven_bars` in `src/tabapp/barcheck.py` decides (per voice: notes, chords once, printed
+rests, against the time signature in force), `_rest_only` decides which of those bars are
+only named and not marked, and `bar_hints` writes the Problems-panel sentences. The session
+shows the result for scans only (`_score_view`). Tests: `tests/app/test_barcheck.py`. The
+mark itself is drawn by `drawMeasureNumber` in `src/tabapp/web/tabview.js` (class
+`tab-measure is-uneven` in `style.css`).
 
 ### …support another external editor
 

@@ -34,6 +34,7 @@ from tabsolver.score import Score, moments
 from tabsolver.solver import Solution, solve
 
 from tabapp import __version__, musescore
+from tabapp.barcheck import uneven_bars
 from tabapp.corrections import INVALID, parse_correction
 from tabapp.instrument_config import InstrumentConfig, preset_list
 from tabapp.musescore import MUSESCORE_URL, MuseScoreError, convert_command, find_musescore, open_command
@@ -64,7 +65,7 @@ _SCANNER_MISSING = ("The scanner is set to always use {name}, which was not foun
                     "Install it, or choose another setting under Scanner….")
 # What the Scanner dialog says about each program, and what it calls the three settings.
 _SCANNER_ABOUT = {
-    "homr": ("Reads photos of sheet music best. homr is a Python package: install it once with the two "
+    "homr": ("Reads photos of sheet music best. homr is a Python package: install it once with the "
              "commands in Tab Solver's README, and Tab Solver finds it by itself."),
     "audiveris": "Reads PDFs and clean scans. Install it once and Tab Solver finds it by itself.",
 }
@@ -321,10 +322,14 @@ class Session:
             return None
         loaded = self._loaded
         score = None
+        # WHY scans only: a file from a notation program may leave a second voice unfinished
+        # on purpose; in a scan a bar that does not add up means something was misread.
+        uneven = (loaded.notation.uneven_bars
+                  if loaded.notation is not None and loaded.doc.kind == "scan" else None)
         if loaded.notation is not None:
             try:
                 score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins,
-                                         loaded.notation)
+                                         loaded.notation, uneven_bars=uneven)
             except Exception:
                 # WHY: the tab must never fail because of the sheet music. Logged once per
                 # document, since every command would hit it again.
@@ -332,7 +337,8 @@ class Session:
                     self._notation_failed = self._revision
                     log.exception("the sheet music could not be shown; showing the tab only")
         if score is None:
-            score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins)
+            score = build_score_view(loaded.score, loaded.solution, self._inst, self._pins,
+                                     uneven_bars=uneven)
         score["stats"]["solve_ms"] = loaded.solve_ms
         if score["notation"] is not None:
             # WHY: with Octave on Auto an instrument that reads plain treble an octave down
@@ -1453,7 +1459,9 @@ def _read_notation(reading: PartReading, part: int, score: Score) -> NotationLay
     even when something about its printed form defeats the notation reader.
     """
     try:
-        return notation_layout(score, build_notation(reading.notation()))
+        notation = reading.notation()
+        layout = notation_layout(score, build_notation(notation))
+        return dataclasses.replace(layout, uneven_bars=uneven_bars(notation))
     except Exception:
         log.exception("the sheet music of part %d could not be read; showing the tab only", part + 1)
         return None

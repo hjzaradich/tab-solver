@@ -23,7 +23,9 @@ Tab Solver is two Python packages and one web page:
                          │                     ├──► corrections.py      checks a fix      │
                          │                     ├──► instrument_config.py                  │
                          │                     ├──► project.py          .tabproj files    │
-                         │                     ├──► scan.py ──► Audiveris.exe (separate)  │
+                         │                     ├──► scan.py ──► homr.exe, Audiveris.exe   │
+                         │                     │                (separate programs)       │
+                         │                     ├──► barcheck.py         bars that add up  │
                          │                     ├──► musescore.py ──► MuseScore4.exe (sep.) │
                          │                     ├──► settings.py         settings.json     │
                          │                     └──► resources.py        web/, samples/    │
@@ -61,16 +63,17 @@ Tab Solver is two Python packages and one web page:
 | --- | --- |
 | `src/tabapp/session.py` | `Session`: the whole app state behind one lock; open (MusicXML, project, scan), instrument changes, pins, corrections with undo/redo (`edit`, `undo`, `redo`), the MuseScore hand-off (`start_external_edit`, `external_status`, `load_external_edit`, `end_external_edit`), exports, the background scan. Every command returns the new `view()`. `SessionError` carries a message for the player. |
 | `src/tabapp/corrections.py` | `parse_correction`: checks a correction request (`{"op": ...}`) and returns a `Correction` (which `musicxml_edit` function, its arguments, the log line, which note the page keeps selected). Pure. |
-| `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution (+ the notation data) into the `score` part of the view (labels, moments, flags, titles, stats, hints, notehead data, extra rest/tie columns, signatures per measure). Pure function. |
+| `src/tabapp/viewmodel.py` | `build_score_view`: turns score + solution (+ the notation data) into the `score` part of the view (labels, moments, flags, titles, stats, hints, notehead data, extra rest/tie columns, signatures per measure, the bar-check sentence per column). Pure function. |
 | `src/tabapp/notation.py` | `build_notation`: every drawing decision for the sheet music from a `Notation` (clef and its label, key-signature positions, staff positions, heads, stems and chord stems, flags, dots, accidentals, ties, rest rows, key/time per measure); `notation_layout` lays it onto the moments; the correction choices (`KEY_CHOICES` and their labels, `CLEFS`/`CLEF_CHOICES`, `clef_choice`). Pure functions, no I/O. |
 | `src/tabapp/instrument_config.py` | `InstrumentConfig`: the player's instrument settings as plain JSON-friendly data; validation with player sentences (`check()`, called by `from_dict` and `build`; limits `FRETS_RANGE`, `REACH_RANGE`, `OCTAVE_RANGE`, `MAX_STRINGS`), `build()` to a solver `Instrument` (a custom tuning reads like a guitar); `PRESET_LABELS`, `preset_list()`. |
 | `src/tabapp/project.py` | Reading and writing `.tabproj` files (format in [API.md](API.md#project-file-format)). |
-| `src/tabapp/scan.py` | Audiveris: `find_audiveris`, `audiveris_command`, `audiveris_export_command`, `run_scan` (one run, with time limit), `transcribe` (a run, a second reading of a page that bends, the salvage run), `read_scan_output` (`ScanReport`), `kill_tree`, `progress_message`. Knows nothing about the session. |
+| `src/tabapp/scan.py` | The two scanning programs. Shared: `engine_order` (which program reads a file, and the fallback), `first_reading` (runs `Attempt`s in that order), `run_scan` (one run of any program, with time limit), `kill_tree`, `progress_message`, `ENGINE_NAMES`, `ENGINE_CHOICES`. homr: `find_homr`, `homr_command`, `transcribe_homr`. Audiveris: `find_audiveris`, `audiveris_command`, `audiveris_export_command`, `transcribe` (a run, a second reading of a page that bends, the salvage run), `read_scan_output` (`ScanReport`). Knows nothing about the session. |
+| `src/tabapp/barcheck.py` | `uneven_bars`: the bars of a part whose voices do not add up to the time signature, each with a sentence and whether probably only a rest is missing; `bar_hints`: the sentences for the Problems panel. Pure functions. Shown for scanned documents only. |
 | `src/tabapp/musescore.py` | MuseScore Studio for the "Edit in MuseScore" hand-off: `find_musescore`, `convert_command` / `open_command`, `convert` (headless, time limit, process tree killed on timeout; success = exit 0 and a non-empty file), `launch` (the window, detached), `MUSESCORE_URL`. Knows nothing about the session. |
 | `src/tabapp/server.py` | Local HTTP server: static page, JSON API (`ROUTES`), token and Host checks, `SessionError` → 400. |
-| `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose the scanner or MuseScore, open the Audiveris or MuseScore download page), `window_selftest`. The only module that imports `webview`, and only inside functions. |
+| `src/tabapp/desktop.py` | pywebview window, the `Bridge` (native Open/Save dialogs, choose where homr, Audiveris or MuseScore is, open one of their three web pages), `window_selftest`. The only module that imports `webview`, and only inside functions. |
 | `src/tabapp/__main__.py` | `python -m tabapp`: `parse_args`, `start_app`, window or browser mode, `--selftest`, `--window-selftest`. |
-| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: scanner and MuseScore paths, last instrument, `show_notation`). |
+| `src/tabapp/settings.py` | `data_dir()` (where the app writes) and `Settings` (`settings.json`: homr, Audiveris and MuseScore paths, `scan_engine`, last instrument, `show_notation`). |
 | `src/tabapp/applog.py` | `setup_logging`: one rotating `logs/app.log`. |
 | `src/tabapp/resources.py` | Paths of the files shipped in the package (`web_dir()`, `sample_path()`), also in the frozen build. |
 | `src/tabapp/web/index.html` | The page skeleton. Holds `{{TOKEN}}`, replaced by the server. |
@@ -203,21 +206,31 @@ the `_External` it belongs to is still current, and a second load is refused.
 | Step | Thread | Where |
 | --- | --- | --- |
 | Open a `.pdf` (dialog, or upload `POST /api/open` in a browser) | pywebview worker / HTTP thread | `Session.open_path` → `_open_file` sees a suffix in `SCAN_SUFFIXES` → `_start_scan` |
-| Start | same, **lock held** | refuse after `close()` ("Tab Solver is closing.") or if a scan is running; `find_audiveris` (else "Scanning needs the free program Audiveris…"); copy to `work_dir/scan-N/input.pdf`; build the command with `audiveris_command`, the second-reading builder from the same function (`curved=True`) and the salvage builder from `audiveris_export_command`; `scan.state = "running"`; start thread `scan-N` (`_scan_worker`); if building the command or starting the thread fails, restore the idle state, remove `scan-N` and refuse ("The scanner could not be started: …"); return the view at once |
+| Start | same, **lock held** | refuse after `close()` ("Tab Solver is closing.") or if a scan is running; `find_homr` and `find_audiveris`, then `engine_order(suffix, settings.scan_engine, found)` gives the programs to try, best first: Audiveris then homr for a PDF, homr then Audiveris for a picture, or only the one the setting names (none → "Scanning needs one of the free programs homr or Audiveris…" or "The scanner is set to always use …"); copy to `work_dir/scan-N/input.pdf`, and to `scan-N/homr/input.pdf` too when homr is in the list (homr writes next to its input); build one `Attempt` per program (`_audiveris_attempt`: the command from `audiveris_command`, the second-reading builder from the same function (`curved=True`) and the salvage builder from `audiveris_export_command`; `_homr_attempt`: `homr_command`); `scan.state = "running"`; start thread `scan-N` (`_scan_worker`, which calls `first_reading(attempts, on_fallback)`); if building a command or starting the thread fails, restore the idle state, remove `scan-N` and refuse ("The scanner could not be started: …"); return the view at once |
 | Page follows the scan | browser main thread | `applyView` sees `running` → `startScanPolling` → `GET /api/scan` every second → `renderScan` updates the banner |
-| Run Audiveris | `scan-N`, **lock not held** | `transcribe` → `run_scan`: `Popen(Audiveris -batch -transcribe -export -output <out> -constant …indentations=false -constant …WedgesBuilder.minLengthLow=1000 -constant …minLengthHigh=1000 -- <input>)` with no console window (no movement splitting, no hairpins: see `NO_MOVEMENT_SPLIT`, `NO_HAIRPINS`); `on_start` → `_scan_started` stores the process (lock briefly) |
+| Run homr (when it is the program to try) | `scan-N`, **lock not held** | `transcribe_homr` → `run_scan`: `Popen(homr --no-title scan-N/homr/input.<ext>)`; homr writes `input.musicxml` (and a `_teaser.png` picture, and a `.png` copy of a PDF page) next to its input, so `scan-N/homr` is the output folder. One run: no second reading, no salvage, an empty `ScanReport`. A page without music ends with exit code 1 and "No noteheads or clefs found" → `NoMusicError` |
+| Run Audiveris (when it is the program to try) | `scan-N`, **lock not held** | `transcribe` → `run_scan`: `Popen(Audiveris -batch -transcribe -export -output <out> -constant …indentations=false -constant …WedgesBuilder.minLengthLow=1000 -constant …minLengthHigh=1000 -- <input>)` with no console window (no movement splitting, no hairpins: see `NO_MOVEMENT_SPLIT`, `NO_HAIRPINS`); `on_start` → `_scan_started` stores the process (lock briefly) |
 | Progress text | `scan-output` reader thread | every output line → the `on_output` closure bound to scan N (a late line from an older scan is ignored) → `_scan_output` → `progress_message` ("Reading the notes…") → `scan.message` (lock briefly) |
 | Finish | `scan-N` | wait (limit 1800 s, then `kill_tree`); collect `*.mxl/*.musicxml/*.xml` below the output folder; none → `NoMusicError("The scanner did not find any music…" + up to 8 last output lines without stack traces)`, carrying every output line |
 | Second reading | `scan-N`, **lock not held** | only when the first run's log says a staff has no readable clef (`ScanReport.clefless_staves > 0`: the staff lines bend, as in a photo of an open book, and the left of each row was lost): `on_retry` puts "Second try, for a curved page. " in front of the progress text, then a new process reads the page again into `scan-N/out-curved` with `CURVED_PAGE` (`audiveris_command(..., curved=True, sheets=<valid sheets, when some were invalid>)`). Its result is used when it wrote music and left fewer staves without a clef; otherwise the first reading stands |
 | Salvage | `scan-N`, **lock not held** | only when the second reading was not used and the first run's error log (`read_scan_output`) names valid and invalid sheets and `<out>/<stem>.omr` exists: another process `Audiveris -batch -export -sheets <valid> … -- <stem>.omr` (same limit, same `on_start`/`on_output`); if it fails too, the first error stands |
-| Load | `scan-N`, **lock held** | `_load_music(files[0], kind="scan", original=input.pdf)`; notices from `_scan_notices`: several movements, skipped pages, a small picture (staff lines under 16 px apart), staves without a clef, bars the scanner failed to write out; `scan.state = "idle"` (or `"error"` with the message) |
+| Fallback | `scan-N`, **lock not held** | `first_reading`: when the first program raised `ScanError` (no music, took too long, could not start) and a second is in the list, `on_fallback` sets the progress text to "homr could not read this page. Trying Audiveris…" (or the other way round) and the second program runs as above. If it fails too, ITS error is the one shown. A program chosen in the Scanner dialog has no fallback |
+| Load | `scan-N`, **lock held** | `_load_music(files[0], kind="scan", original=input.pdf)`; notices from `_scan_notices`: the fallback ("homr could not read this page, so Audiveris read it instead."), several movements, skipped pages, a small picture (staff lines under 16 px apart), staves without a clef, bars the scanner failed to write out; `scan.state = "idle"` (or `"error"` with the message) |
 | Page | browser main thread | the next poll sees "not running" → `getState()` → `render`; "Show scan" appears (`document.has_original`) and loads `GET /api/original` |
 
 While the scanner runs the player can keep working on the open piece; opening another file
 is allowed (the scan result replaces it when it arrives); a second scan is refused.
 `Session.close()` sets `_closed`, kills the scanner's process tree (`taskkill /T /F`,
-because `Audiveris.exe` is only a launcher for Java), joins the thread (30 s), then removes
-the work folder. A second-reading or salvage process that starts after `close()` is killed by `_scan_started`.
+because `Audiveris.exe` is only a launcher for Java and `homr.exe` one for Python), joins the
+thread (30 s), then removes the work folder. A fallback, second-reading or salvage process
+that starts after `close()` is killed by `_scan_started`.
+
+For a scanned document the score view also says which bars do not add up to their time
+signature: `_read_notation` runs `barcheck.uneven_bars` on the part as printed and keeps the
+result in `NotationLayout.uneven_bars`; `_score_view` passes it to `build_score_view` only
+when `document.kind == "scan"`, which puts the sentence on the bar's columns
+(`moments[].bar_check`) and `bar_hints` into `score.hints`; `drawMeasureNumber` in
+`tabview.js` draws "≠" after the bar's number.
 
 ### Exporting from the native window
 
@@ -247,7 +260,7 @@ browser the menu sets a hidden link to `GET /api/export?format=…&token=…` an
 **The lock.** `Session._lock` is an `RLock` (re-entrant because `open_bytes` calls
 `open_path`, which calls `view`). Every public `Session` method holds it for its whole
 run, so commands from the HTTP threads and the bridge never interleave. The scan thread
-takes it only for short updates and for loading the result, never while Audiveris runs.
+takes it only for short updates and for loading the result, never while homr or Audiveris runs.
 `close()` and `wait_for_scan()` join the scan thread outside the lock. The MuseScore
 commands release the lock while MuseScore converts and take it again to use the result.
 

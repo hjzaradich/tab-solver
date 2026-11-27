@@ -542,7 +542,7 @@ From `preset_list()` in `src/tabapp/instrument_config.py`, in `PRESETS` order.
 | `score.moments` | list | One entry per moment (a point in time where notes start), in time order |
 | `score.flags` | list | Problems, in piece order (within one moment, "cannot be played" before close calls) |
 | `score.stats` | object | Counts for the status bar and the Problems panel |
-| `score.hints` | list of strings | Advice for the whole piece. Today only `RANGE_HINT` ("Most notes are outside this instrument's range...") when more than half the notes are flagged out of range |
+| `score.hints` | list of strings | Advice for the whole piece: `RANGE_HINT` ("Most notes are outside this instrument's range...") when more than half the notes are flagged out of range; and, for a scanned piece, up to two sentences from `bar_hints` in `src/tabapp/barcheck.py`: one naming the bars that do not add up to their time signature (the ones with `bar_check`), one naming the bars where probably only a rest was not read (not marked) |
 | `score.notation` | object or null | The sheet music's whole-piece data (`build_notation` in `src/tabapp/notation.py`); `null` when the part as printed could not be read (the tab still works). Always sent, whether or not `display.show_notation` is on |
 
 #### score.notation
@@ -583,6 +583,7 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.moments[].onset` | float | Quarter notes from the start of the piece |
 | `score.moments[].flag` | string or null | `"unplayable"` beats `"close_call"` beats `null`; colours the column |
 | `score.moments[].flag_titles` | list of strings | Distinct titles of this moment's flags, so the column can be described in words |
+| `score.moments[].bar_check` | string or null | For a scanned piece (`document.kind == "scan"`): the sentence about this column's bar when the bar does not add up to its time signature, e.g. `Bar 6: a voice adds up to 3 beats, not 4.` (`uneven_bars` in `src/tabapp/barcheck.py`); the same on every column of the bar. The page puts "≠" after the bar's number, with the sentence as its tooltip. `null` for a bar that adds up, a bar where probably only a rest was not read, and every bar of a piece that was not scanned |
 | `score.moments[].notes` | list | The notes that **start** here, by id (empty for an extra moment) |
 | `score.moments[].extra` | bool | True for a column added for the sheet music where only a rest or a tie continuation begins: the tab draws nothing there, and with the sheet music off the page leaves it out. Always false when `score.notation` is null |
 | `score.moments[].key` | int | Key signature in force, in fifths (2 = two sharps, -3 = three flats; 0 before any `<key>`, and without notation) |

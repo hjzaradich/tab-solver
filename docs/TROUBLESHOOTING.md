@@ -53,18 +53,55 @@ section) when the cause is unclear.
 
 ## Opening and scanning
 
-### "Scanning needs the free program Audiveris, which was not found on this computer."
+### "Scanning needs one of the free programs homr or Audiveris, and neither was found on this computer."
 
-- **Cause:** Audiveris is not installed, or not where Tab Solver looks.
-- **Where it looks**, in order: the location chosen in **Scanner…**; the environment variable
-  `AUDIVERIS_EXE`; `%ProgramFiles%\Audiveris\Audiveris.exe`;
+- **Cause:** neither program is installed, or neither is where Tab Solver looks.
+- **Where it looks for homr**, in order: the location chosen in **Scanner…**; the environment
+  variable `HOMR_EXE`; `%LOCALAPPDATA%\Programs\homr\Scripts\homr.exe` (where the README's
+  commands put it); `%USERPROFILE%\.local\bin\homr.exe` (where `uv tool install` puts it);
+  `homr` on the `PATH`.
+- **Where it looks for Audiveris**, in order: the location chosen in **Scanner…**; the
+  environment variable `AUDIVERIS_EXE`; `%ProgramFiles%\Audiveris\Audiveris.exe`;
   `%ProgramFiles(x86)%\Audiveris\Audiveris.exe`;
   `%LOCALAPPDATA%\Programs\Audiveris\Audiveris.exe`; `Audiveris` on the `PATH`.
-- **Fix:** install Audiveris from <https://github.com/Audiveris/audiveris/releases/latest>. If
-  it is somewhere else, in the app window open **Scanner…** → **Choose location…** and pick
-  `Audiveris.exe`. In browser mode that button is not available: set `AUDIVERIS_EXE` to the
-  full path of `Audiveris.exe` and restart Tab Solver. The **Scanner…** dialog shows "Audiveris
-  found" when it works.
+- **Fix:** install one of them (the README's Scanning section has homr's three commands and
+  Audiveris' download page). If a program is somewhere else, in the app window open
+  **Scanner…** → **Choose location…** next to it and pick `homr.exe` or `Audiveris.exe`. In
+  browser mode that button is not available: set `HOMR_EXE` or `AUDIVERIS_EXE` to the full
+  path and restart Tab Solver. The **Scanner…** dialog shows "homr found" / "Audiveris found"
+  when it works.
+
+### "The scanner is set to always use homr (or Audiveris), which was not found on this computer."
+
+- **Cause:** **Scanner…** → **Read pages with** names one program, and that program is not
+  installed (or was removed, or moved).
+- **Fix:** set **Read pages with** back to **Automatic**, which uses whichever program is
+  there, or install the program it names.
+
+### "homr could not read this page, so Audiveris read it instead." (or the other way round)
+
+- **Cause:** with **Read pages with** on **Automatic**, the program that normally reads this
+  kind of file failed (found no music, took longer than 30 minutes, or could not start), so
+  the other one read it. This is a notice, not an error: the piece is open.
+- **What to check:** `app.log` has the line "homr could not read the page (…); trying
+  Audiveris" with the reason. If homr fails on every picture, run
+  `"%LOCALAPPDATA%\Programs\homr\Scripts\homr.exe" --init` in a terminal: it downloads
+  homr's model files if they are missing. homr needs them, and a first scan without them
+  tries to download about 150 MB while the banner says "Reading the page…".
+
+### A bar number has "≠" after it, or the Problems panel says bars "do not add up"
+
+- **Cause:** in a scanned piece, the notes and rests the scanner read in that bar do not
+  fill it (hover over the number: "Bar 6: a voice adds up to 3 beats, not 4."). A note or a
+  rest was probably missed, or a note's length misread.
+- **Fix:** **Show scan** and compare the bar with the page. A missing note can be added with
+  the tools under "Fixing scanner mistakes" when another note sounds at that moment;
+  otherwise use **Edit in MuseScore…**. The mark goes away when the bar adds up again.
+- "In bar 8 a voice stops early where the other one rests. Probably only a rest was not
+  read" names bars that are not marked: the tab is very likely right there.
+- The check is made for scans only, and not for a short first or last bar (a pickup). It
+  cannot see a wrong pitch or a note missing from inside a chord. The rules are in
+  `src/tabapp/barcheck.py`.
 
 ### "Editing in MuseScore needs the free program MuseScore Studio, which was not found on this computer."
 
@@ -119,11 +156,13 @@ section) when the cause is unclear.
 
 ### "The scanner did not find any music in this file."
 
-- **Cause:** Audiveris could not recognise staves: a photo at an angle or in poor light,
-  low resolution, handwriting, very small print, or a page that is not music. The lines
-  under the message are Audiveris' own last output lines (without Java stack traces) and may
-  name the problem. "It could not find staff lines: the picture may be too small, blurred or
-  tilted." means Audiveris found no staff at all.
+- **Cause:** the scanning program could not recognise staves: a photo at an angle or in poor
+  light, low resolution, handwriting, very small print, or a page that is not music. The lines
+  under the message are the program's own last output lines (without Java stack traces) and
+  may name the problem. "It could not find staff lines: the picture may be too small, blurred
+  or tilted." means Audiveris found no staff at all; "No noteheads or clefs found" is homr
+  saying the same. With both programs installed and **Read pages with** on **Automatic**,
+  this message means both failed, and the lines are from the one tried last.
 - **Fix:** scan at 300 dpi, black and white or greyscale, straight and flat; crop to the
   music; try one page at a time. If Audiveris itself works but recognises nothing, so will
   Tab Solver. You can open the page in Audiveris directly to see what it makes of it.
@@ -133,8 +172,10 @@ section) when the cause is unclear.
 
 ### A scan of a phone photo gives wrong or missing notes
 
-A phone photo is usually smaller and less flat than a scan. After the scan Tab Solver says
-what it noticed in Audiveris' log:
+A phone photo is usually smaller and less flat than a scan. **homr** reads such photos much
+better than Audiveris (109 against 87 of 110 notes on the one photo both were tried on), so
+install it if you scan photos; see the README. When Audiveris reads a photo, Tab Solver says
+after the scan what it noticed in Audiveris' log (homr's log has nothing of the kind):
 
 - **"This picture is small: its staff lines are about N pixels apart…"** Audiveris works best
   with about 20 pixels between staff lines; below 16 it misreads clefs, keys and pitches.
@@ -216,9 +257,10 @@ be read (the tab does not need it). The log (`%APPDATA%\TabSolver\logs\app.log`)
 
 ### Trying a real scan by hand
 
-1. Install Audiveris (above).
-2. From source, `python -m pytest -m realscan -v` runs the real scan test on
-   `tests/fixtures/scan_page.png` (expects 8 notes C4 D4 E4 F4 G3 A3 B3 C4).
+1. Install Audiveris or homr (above).
+2. From source, `python -m pytest -m realscan -v` (Audiveris) and
+   `python -m pytest -m realhomr -v` (homr) run the real scan tests on
+   `tests/fixtures/scan_page.png` (each expects 8 notes C4 D4 E4 F4 G3 A3 B3 C4).
 3. In the app, open a clean one-page PDF of simple guitar music, wait for the banner to go,
    then **Show scan** and compare note by note.
 

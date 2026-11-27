@@ -27,9 +27,9 @@ and above-8 positions need ledger lines.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from tabsolver.musicxml import Notation, WrittenMeasure, WrittenNote
 from tabsolver.render import format_beat
@@ -106,11 +106,14 @@ class NotationLayout:
     ``measure``, ``beat`` and ``onset``). ``notes`` maps a note id to its
     ``notes[].notation``. ``moment_ids`` (the starting note ids of each solver moment)
     lets the view check that the layout still fits the score it is joined with.
+    ``uneven_bars`` (measure number -> ``tabapp.barcheck.UnevenBar``) are the bars that do
+    not add up to their time signature; the session fills it in and shows it for scans.
     """
     notation: dict
     columns: tuple[tuple[int | None, dict], ...]
     notes: dict[int, dict]
     moment_ids: tuple[tuple[int, ...], ...]
+    uneven_bars: Mapping[str, object] = field(default_factory=dict)
 
 
 def _first_clef(measures: Sequence[WrittenMeasure]) -> Clef | None:

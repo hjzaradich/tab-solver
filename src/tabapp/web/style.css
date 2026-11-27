@@ -685,6 +685,12 @@ body.is-busy .field select:disabled {
   font-variant-numeric: tabular-nums;
 }
 
+/* A bar that does not add up to its time signature: its number, with a "≠" after it. */
+.tab-measure.is-uneven {
+  fill: var(--warning);
+  font-weight: 650;
+}
+
 .tab-hit { fill: transparent; }
 
 .tab-halo { fill: var(--sheet); }

@@ -402,13 +402,24 @@ function drawBarLines(group, xs, g, isLast) {
   });
 }
 
-/** The measure number, small and muted, above the first column of the measure. */
+/**
+ * The measure number, small and muted, above the first column of the measure. A bar the
+ * view says does not add up (`bar_check`, a sentence) gets "≠" after its number, in the
+ * warning colour, with the sentence as its tooltip.
+ */
 function drawMeasureNumber(group, col) {
-  group.append(svgText(col.label, {
+  const uneven = col.moment.bar_check;
+  const number = svgText(uneven ? `${col.label} ≠` : col.label, {
     x: col.x,
     y: SMALL_FONT,
     "text-anchor": "middle",
-  }, "tab-measure"));
+  }, uneven ? "tab-measure is-uneven" : "tab-measure");
+  if (uneven) {
+    const tip = svg("title");
+    tip.textContent = uneven;
+    number.append(tip);
+  }
+  group.append(number);
 }
 
 /** True when any column of the system is flagged "unplayable". */

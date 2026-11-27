@@ -19,7 +19,7 @@ VIEW_KEYS = {"string_labels", "moments", "flags", "stats", "hints", "notation"}
 NOTE_KEYS = {"id", "name", "duration", "grace", "placed", "string", "fret", "finger",
              "pinned", "alternatives", "notation"}
 MOMENT_KEYS = {"index", "measure", "beat", "onset", "flag", "flag_titles", "notes", "extra", "key",
-               "key_change", "time", "rests", "tied"}
+               "key_change", "time", "rests", "tied", "bar_check"}
 
 
 def view_of(score, inst=G, pins=None):

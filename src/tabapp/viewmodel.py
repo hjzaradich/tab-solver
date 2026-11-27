@@ -7,6 +7,8 @@ sheet music is available, it arrives already laid out (``NotationLayout`` from
 solver's result, so each note gets its notehead data, each column its rests, tie
 continuations and signatures, and the "extra" columns (where only a rest or a tie
 continuation begins; the tab draws nothing there) take their place in the list.
+For a scanned piece the bars that do not add up to their time signature
+(``tabapp.barcheck``) are marked on their columns and named in the hints.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from tabsolver.render import format_beat
 from tabsolver.score import Moment, Note, Score, moments
 from tabsolver.solver import Flag, Solution
 
+from tabapp.barcheck import UnevenBar, bar_hints
 from tabapp.notation import NotationLayout
 
 __all__ = ["FLAG_TITLES", "RANGE_HINT", "build_score_view", "format_beat"]
@@ -42,13 +45,17 @@ _NO_NOTATION = {"extra": False, "key": 0, "key_change": False, "time": None}
 
 def build_score_view(score: Score, solution: Solution, inst: Instrument,
                      pins: Mapping[int, tuple[int, int]],
-                     notation: NotationLayout | None = None) -> dict:
+                     notation: NotationLayout | None = None, *,
+                     uneven_bars: Mapping[str, UnevenBar] | None = None) -> dict:
     """The score view: string labels, moments with their notes, flags, stats, hints, notation.
 
     ``pins`` only marks notes as pinned; ``solution`` must already honour them.
     ``notation`` (None when the sheet music could not be read) is the layout built for
     this score; ``moments[].index`` and ``flags[].moment`` always refer to the final
     list. A layout built for a different score raises ``ValueError``.
+    ``uneven_bars`` (``barcheck.uneven_bars``; None or empty: nothing to say) puts each
+    marked bar's sentence on its columns (``moments[].bar_check``) and adds
+    ``barcheck.bar_hints`` to the hints.
     """
     all_moments = moments(score)
     if notation is None:
@@ -87,6 +94,9 @@ def build_score_view(score: Score, solution: Solution, inst: Instrument,
         else:
             view.update(extra=extras["extra"], key=extras["key"], key_change=extras["key_change"],
                         time=extras["time"], rests=extras["rests"], tied=extras["tied"])
+        # A bar where probably only a rest was not read is named in the hints, not marked.
+        bar = (uneven_bars or {}).get(view["measure"])
+        view["bar_check"] = bar.message if bar is not None and not bar.rest_only else None
         views.append(view)
 
     return {
@@ -105,7 +115,7 @@ def build_score_view(score: Score, solution: Solution, inst: Instrument,
             "close_calls": sum(f.kind == "close_call" for f in solution.flags),
             "cost": round(solution.total_cost, 2),
         },
-        "hints": _hints(score, solution),
+        "hints": _hints(score, solution) + bar_hints(uneven_bars or {}),
         "notation": None if notation is None else notation.notation,
     }
 

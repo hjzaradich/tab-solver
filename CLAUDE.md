@@ -1,12 +1,12 @@
 # Tab Solver — notes for coding agents
 
-Windows desktop app that turns sheet music (MusicXML, or scans via Audiveris) into tab.
+Windows desktop app that turns sheet music (MusicXML, or scans via homr or Audiveris) into tab.
 Python 3.10 or newer syntax. Run `python -m pytest` before and after every change (about 50 s).
 
 ## Commands
 
 ```
-python -m pytest                       # all tests; -m realscan / -m realmusescore: real programs
+python -m pytest                       # all tests; -m realscan / realhomr / realmusescore: real programs
 python -m tabapp [FILE] [--browser] [--port N] [--no-open] [--debug]
 python -m tabapp --selftest out.json   # headless end-to-end check
 python -m tabsolver.cli tests/fixtures/study.musicxml -o out.musicxml
@@ -20,7 +20,7 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `src/tabsolver/` solver library + `tab-solver` CLI. Standard library only.
 - `src/tabapp/` app: `session.py` (all state, one lock), `server.py` (HTTP, `ROUTES`),
   `desktop.py` (pywebview window, `Bridge`), `viewmodel.py` (score view), `notation.py` (sheet
-  music), `corrections.py` (fixing scans), `scan.py` (Audiveris), `musescore.py`, `project.py`, …
+  music), `corrections.py` (fixing scans), `scan.py` (homr, Audiveris), `barcheck.py`, `musescore.py`, …
 - `src/tabapp/web/` page: `index.html`, `app.js`, `tabview.js`, `notationview.js`, `api.js`, `style.css`.
 - `tests/` solver tests, `tests/app/` app tests, `tests/helpers.py` builders.
 - `packaging/` PyInstaller spec, build script, launcher.
@@ -44,7 +44,7 @@ Without `pip install -e ".[app,dev]"`, set `PYTHONPATH=src` (pytest does not nee
 - `SessionError` messages are plain sentences for the player; a wrapped one is logged once
   with its traceback (`_wrapped`). Commands are all-or-nothing.
 - Commit messages end with `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
-- Tests: no network, Audiveris, pywebview or display; write only under `tmp_path`; close
+- Tests: no network, Audiveris, homr, pywebview or display; write only under `tmp_path`; close
   sessions, servers and files; unique test file base names; `encoding="utf-8"` always.
 - Every module has a docstring; public functions have docstrings; non-obvious rules get a
   short WHY comment.
