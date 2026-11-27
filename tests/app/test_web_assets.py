@@ -327,3 +327,44 @@ def test_the_start_shows_its_banner_at_once():
     start = _function(app, "editInMuseScore")
     # The page's own in-flight state shows the banner; polling starts from the reply.
     assert "startExternalPolling" not in start and "externalStarting" in start
+
+
+# --- two scanning programs, bars that do not add up ---
+
+def test_page_sends_the_scan_engine_command():
+    app = _text("app.js")
+    assert re.search(r'post\("/api/scan-engine",\s*\{\s*engine:', app)
+    assert "/api/scanner" not in app  # that name must stay unused (see server.py)
+    assert re.search(r'scannerEngine\.addEventListener\("change",\s*changeScannerEngine\)', app)
+
+
+def test_scanner_dialog_is_built_from_the_view():
+    app = _text("app.js")
+    fill = _function(app, "fillScannerDialog")
+    assert "scanner.choices" in fill and "scanner.engine" in fill and "scanner.programs" in fill
+    block = _function(app, "scannerProgram")
+    for key in ("program.status", "program.location", "program.about", "program.link_label",
+                "program.download_url", "program.found", "program.id"):
+        assert key in block, key
+    # No program is named in the page: both names come from the view.
+    assert "Audiveris" not in fill + block and "homr" not in fill + block
+    assert "choose_scanner(engine)" in _function(app, "chooseScanner")
+    assert "chooseScanner(program.id)" in block
+    html = _text("index.html")
+    assert 'id="scanner-engine"' in html and 'id="scanner-programs"' in html
+    assert "Get Audiveris" not in html  # the link's words come from the view too
+
+
+def test_tab_marks_a_bar_that_does_not_add_up_from_the_view():
+    draw = _function(_text("tabview.js"), "drawMeasureNumber")
+    assert "bar_check" in draw and "is-uneven" in draw and "≠" in draw
+    assert 'svg("title")' in draw  # the sentence is the tooltip
+    assert ".tab-measure.is-uneven" in _text("style.css")
+
+
+def test_problems_panel_does_not_contradict_a_hint():
+    render = _function(_text("app.js"), "renderProblems")
+    assert "score.hints.length" in render and "No fingering problems found." in render
+    # The badge shows for hints alone too.
+    hidden = re.search(r"flagsBadge\.hidden = ([^;]+);", render).group(1)
+    assert "score.flags.length" in hidden and "score.hints.length" in hidden

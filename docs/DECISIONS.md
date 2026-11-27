@@ -163,6 +163,16 @@ program does not help. On the synthetic test page both programs read all 8 notes
 | H11 | 2026-11-27 | Tried and not adopted: reading a page with both programs and keeping, per bar, the reading that adds up. | With 109 of 110 notes right, homr alone leaves little to gain on the one photo available, and aligning two readings whose bar counts differ is a project of its own. Listed in OPEN-ITEMS. | n/a |
 | H12 | 2026-11-27 | No test finds a homr installed on the developer's computer: `_no_real_homr` in `tests/app/conftest.py` lets a session see only a homr a test configures. | homr reads pictures first, so the real program would otherwise run in every scan test of a picture. | Low. |
 
+An independent review of the branch (a fresh reader of the diff, 2026-11-27) found the
+cases behind H13 to H16; each fix has a test.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| H13 | 2026-11-27 | homr must exit with code 0 for its files to count (`run_scan(need_clean_exit=True)`); Audiveris is still judged by its files alone. | homr reads a PDF page by page and writes a file per page; when a later page fails it exits 1 with the earlier files in place. Judged by files, page 1 would open as the whole piece with no word of warning. Audiveris' exit codes are undocumented, and its salvage path relies on files written by a run that exited 1. | Low: one argument. |
+| H14 | 2026-11-27 | A homr run that wrote nothing and did not say "No noteheads or clefs found" is reported as "homr stopped with an error.", and Python stack-trace lines are kept out of every error text (`_tail`). | Its model download runs before any page is read; offline, the player was told the file has no music, followed by raw traceback lines. | Low. |
+| H15 | 2026-11-27 | After `close()` the fallback program is not started (`first_reading(stopped=...)`). | A program killed by `close()` looks like one that failed; the fallback then launched Audiveris (a Java launcher) during shutdown, to be killed a moment later. | Low. |
+| H16 | 2026-11-27 | The bar check also leaves alone: two short neighbouring bars that together make one bar; bars that share their number with another bar; a voice holding only a whole-bar rest (it fills the bar whatever its written length); bars with notes that name no voice. | Each gave a "≠" on correctly read music: a bar split by a repeat sign, a mark that showed on both bars of one number (the page knows a bar by its number), a whole rest written with 4 quarters in 3/4, and two layers summed as one voice. | Low: `uneven_bars`. |
+
 ## Sheet music above the tab (2026-11-25)
 
 The owner asked for "a setting where it shows the tab alongside the sheet music (not the

@@ -186,6 +186,8 @@ def test_choose_scanner_for_homr(session, window, tmp_path):
 
 def test_choose_scanner_refuses_an_unknown_program_before_any_dialog(session, window):
     assert bridge_for(session, window).choose_scanner("../x") == {"error": "That scanner is not known."}
+    assert bridge_for(session, window).choose_scanner(["homr"]) == {"error": "That scanner is not known."}
+    assert bridge_for(session, window).choose_scanner(None) == {"error": "That scanner is not known."}
     assert window.calls == []
 
 

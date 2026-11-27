@@ -810,8 +810,9 @@ function wireCorrections() {
 
 function renderProblems(v) {
   const score = v.score;
-  els.flagsBadge.hidden = !(score && score.flags.length);
-  els.flagsBadge.textContent = score ? String(score.flags.length) : "";
+  // Hints alone (bars of a scan that do not add up, say) show the badge too, as "!".
+  els.flagsBadge.hidden = !(score && (score.flags.length || score.hints.length));
+  els.flagsBadge.textContent = score ? (score.flags.length ? String(score.flags.length) : "!") : "";
   // Red only when a note has no tab; a released held note is placed, so it is a warning.
   els.flagsBadge.classList.toggle("is-warning", Boolean(score && score.stats.unplaced === 0));
   if (!score) {
@@ -820,7 +821,8 @@ function renderProblems(v) {
   }
   const nodes = score.hints.map((hint) => paragraph(hint, "callout"));
   if (score.flags.length === 0) {
-    nodes.push(paragraph("No problems found.", "muted"));
+    // After a hint, "No problems found." would contradict it: the hint IS a problem.
+    nodes.push(paragraph(score.hints.length ? "No fingering problems found." : "No problems found.", "muted"));
   } else {
     nodes.push(paragraph(problemSummary(score.stats, score.flags.length), "summary"));
     const list = document.createElement("ul");

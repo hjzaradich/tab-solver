@@ -554,6 +554,7 @@ class Session:
         except OSError as e:
             shutil.rmtree(folder, ignore_errors=True)
             raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
+
         def on_output(line: str) -> None:
             # Bound to scan n: a late line from an older scan must not overwrite this one's text.
             with self._lock:
@@ -626,7 +627,8 @@ class Session:
                      on_fallback: Callable[[str, str], None]) -> None:
         """The scan thread: run the scanner(s) without the lock, then load the result under it."""
         try:
-            result = first_reading(attempts, on_fallback)
+            # Read without the lock: a plain attribute, and close() sets it before it kills.
+            result = first_reading(attempts, on_fallback, stopped=lambda: self._closed)
             files = result.files
         except Exception as e:
             with self._lock:
@@ -689,7 +691,7 @@ class Session:
         """Use the scanning program ``engine`` ("homr" or "audiveris") at ``path``
         (``""`` = find it automatically); saved to settings."""
         with self._lock:
-            if engine not in ENGINE_NAMES:
+            if not isinstance(engine, str) or engine not in ENGINE_NAMES:
                 raise SessionError("That scanner is not known.")
             if not isinstance(path, str) or (path and not Path(path).is_file()):
                 raise SessionError("That file does not exist.")

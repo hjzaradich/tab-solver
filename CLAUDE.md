@@ -1,7 +1,7 @@
 # Tab Solver — notes for coding agents
 
 Windows desktop app that turns sheet music (MusicXML, or scans via homr or Audiveris) into tab.
-Python 3.10 or newer syntax. Run `python -m pytest` before and after every change (about 50 s).
+Python 3.10 or newer syntax. Run `python -m pytest` before and after every change (about 2 minutes).
 
 ## Commands
 

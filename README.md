@@ -223,8 +223,9 @@ settings.
 **Which program reads a file.** The **Scanner…** dialog, at the bottom of the Instrument
 panel, shows whether each program was found and has the setting **Read pages with**:
 
-- **Automatic** (the default): homr reads pictures and Audiveris reads PDFs. If the first
-  one fails, or is not installed, the other one reads the file, and a notice says so.
+- **Automatic** (the default): homr reads pictures and Audiveris reads PDFs. If that
+  program is not installed, the other one reads the file. If it fails, the other one tries,
+  and a notice says so.
 - **Always homr** / **Always Audiveris**: only that program is ever tried.
 
 Tab Solver finds both programs in their usual folders. If one is somewhere else, open
@@ -236,9 +237,10 @@ to its full path).
 notes and rests do not fill it (3 beats in 4/4, say) gets **≠** after its number above the
 tab, and the Problems panel names those bars: a note or a rest was probably missed or
 misread there, so compare them with **Show scan** first. Where a voice merely stops early
-while the other voice rests, probably only a rest was not read; such bars are named but not
-marked, because the tab is not affected. The check cannot see a wrong pitch or a note missing
-from inside a chord.
+while the other voice rests, probably only a rest was not read and the tab is right; such
+bars are named but not marked (a note missing at the very end of that voice would look the
+same, so glance at them too). The check cannot see a wrong pitch or a note missing from
+inside a chord, and it leaves alone pickup bars and bars split in two by a repeat sign.
 
 Scanners make mistakes. Tab Solver does not edit notes: export **MusicXML**, fix the notes in
 a notation program such as MuseScore, and open the fixed file. Clean, straight, printed
@@ -357,7 +359,7 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1405 passed, 2 opt-in tests deselected, no warnings (2026-11-26, after the MuseScore review fixes; 144 s) |
+| Automated tests (`python -m pytest`) | 1589 passed, 3 opt-in tests deselected (2026-11-27, after homr and the bar check; about 3 minutes on a busy machine) |
 | Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
 | **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner. After the review fixes: the banner appears at once, corrections are disabled with the reason (ArrowUp does nothing) while MuseScore has the piece and after a load until **Done**; **Done without loading** gives "Changes saved in MuseScore were not loaded." |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |

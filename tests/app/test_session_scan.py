@@ -1005,16 +1005,22 @@ def test_the_second_try_prefix_does_not_leak_into_the_fallback():
         s.close()
 
 
-def test_close_during_homr_kills_it_and_starts_nothing_else(both):
-    mode["stem"] = "homrslow"
-    both.open_bytes("homrslow.png", b"x")
-    assert wait_until(lambda: both._scan_proc is not None)
-    proc = both._scan_proc
+def test_close_during_homr_kills_it_and_starts_nothing_else(tmp_path):
+    marker = tmp_path / "audiveris-ran.txt"
+    wrote = f"open({str(marker)!r}, 'w').close()"
+    s = Session(settings=Settings(audiveris_path=sys.executable, homr_path=sys.executable),
+                scan_command=lambda exe, src, out, **how: [sys.executable, "-c", wrote],
+                scan_homr_command=lambda exe, src: fake_homr("homrslow", src))
+    s.open_bytes("photo.png", b"x")
+    assert wait_until(lambda: s._scan_proc is not None)
+    proc, thread = s._scan_proc, s._scan_thread
     started = time.monotonic()
-    both.close()
+    s.close()
     assert time.monotonic() - started < 15 and proc.poll() is not None
-    assert not both._scan_thread.is_alive()
-    assert not both._work_dir.exists()
+    assert not thread.is_alive() and not s._work_dir.exists()
+    # The killed homr "failed", but the fallback must not answer a close by starting Audiveris.
+    time.sleep(0.5)
+    assert not marker.exists()
 
 
 def test_a_second_scan_is_refused_while_homr_runs(both):
@@ -1029,3 +1035,36 @@ def test_the_page_copy_for_homr_is_made_only_when_homr_may_run(scan, scanning):
     scan("page.png")  # the scanning fixture has Audiveris only
     scanning.wait_for_scan(30)
     assert scanning.scan_status() == IDLE and not (scanning._work_dir / "scan-1" / "homr").exists()
+
+
+# --- fixes after the review ---
+
+def test_a_half_read_pdf_is_not_opened_as_the_whole_piece(tmp_path):
+    """homr wrote page 1, failed on page 2 and exited 1: with no other program that is an error."""
+    code = ("import sys; open(sys.argv[1], 'w', encoding='utf-8').write(open(sys.argv[2], encoding='utf-8').read()); "
+            "print('An error occurred while processing input-2.png: No noteheads or clefs found', flush=True); "
+            "sys.exit(1)")
+    s = Session(settings=Settings(homr_path=sys.executable, scan_engine="homr"),
+                scan_homr_command=lambda exe, src: [sys.executable, "-c", code,
+                                                    str(Path(src).with_suffix(".musicxml")), str(STUDY)])
+    try:
+        v = scan_with(s, "book.pdf")
+        assert v["document"] is None and v["scan"]["state"] == "error"
+        assert v["scan"]["message"].split("\n")[0] == "The scanner stopped before it had read the whole file."
+    finally:
+        s.close()
+
+
+def test_audiveris_takes_over_a_pdf_homr_only_half_read(both):
+    both._scan_homr_command = lambda exe, src: [
+        sys.executable, "-c", "import sys; open(sys.argv[1], 'w').write('x'); sys.exit(1)",
+        str(Path(src).with_suffix(".musicxml"))]
+    both.set_scan_engine("auto")
+    v = scan_with(both, "page.png")
+    assert v["scan"] == IDLE and v["notices"] == [HOMR_FAILED] and v["score"]["stats"]["notes"] == 15
+
+
+@pytest.mark.parametrize("engine", [["homr"], None, 5, {"homr": 1}])
+def test_a_scanner_that_is_not_a_word_is_refused_plainly(session, engine):
+    with pytest.raises(SessionError, match=r"^That scanner is not known\.$"):
+        session.set_scanner_path(engine, "")

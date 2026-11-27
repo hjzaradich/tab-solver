@@ -18,7 +18,7 @@ FOUR_FOUR = "<divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-ty
 FULL = "".join(xml_note("C", 5) for _ in range(4))        # four quarter notes in voice 1
 THREE = "".join(xml_note("C", 5) for _ in range(3))       # one beat short
 BACK = "<backup><duration>{}</duration></backup>"
-MARKED = "It is marked ≠ above the tab."
+MARK = "Such a bar has ≠ after its number above the tab."
 
 
 def check(tmp_path, measures, attributes=FOUR_FOUR):
@@ -132,6 +132,55 @@ def test_a_first_or_last_bar_that_is_too_long_is_listed(tmp_path):
     assert list(check(tmp_path, [FULL + xml_note("D", 5), FULL, FULL + xml_note("D", 5)])) == ["1", "3"]
 
 
+def test_a_bar_split_in_two_by_a_repeat_is_not_listed(tmp_path):
+    # An upbeat piece with a repeat in the middle: a bar of 3 beats, then one of 1.
+    assert check(tmp_path, [FULL, THREE, xml_note("C", 5), FULL]) == {}
+    two_voices = THREE + BACK.format(3) + bass(("E", 3, 2), ("E", 3, 1))
+    rest_of_it = xml_note("C", 5) + BACK.format(1) + bass(("E", 3, 1))
+    assert check(tmp_path, [FULL, two_voices, rest_of_it, FULL]) == {}
+
+
+def test_two_short_bars_that_do_not_make_one_bar_are_listed(tmp_path):
+    assert list(check(tmp_path, [FULL, THREE, THREE, FULL])) == ["2", "3"]
+    # Nor do a short bar and a full one, or halves whose voices disagree.
+    assert list(check(tmp_path, [FULL, THREE, FULL, FULL])) == ["2"]
+    odd = THREE + BACK.format(3) + bass(("E", 3, 2))
+    assert list(check(tmp_path, [FULL, odd, xml_note("C", 5), FULL])) == ["2", "3"]
+
+
+def test_a_whole_bar_rest_fills_the_bar_whatever_its_written_length(tmp_path):
+    three_four = "<divisions>1</divisions><time><beats>3</beats><beat-type>4</beat-type></time>"
+    bar = THREE + BACK.format(3) + xml_rest(4, voice=2, measure=True)
+    assert check(tmp_path, [THREE, bar, THREE], three_four) == {}
+    alone = xml_rest(4, measure=True)
+    assert check(tmp_path, [THREE, alone, THREE], three_four) == {}
+    # With something else in the voice it is counted like any rest.
+    crowded = THREE + BACK.format(3) + xml_rest(4, voice=2, measure=True) + xml_note("E", 3, voice=2)
+    assert list(check(tmp_path, [THREE, crowded, THREE], three_four)) == ["2"]
+
+
+def test_bars_that_share_a_number_are_not_listed(tmp_path):
+    # The page knows a bar by its number: a mark on the short bar "2" would show on the full one too.
+    def measure(number, body, attributes=""):
+        return f'<measure number="{number}">{attributes}{body}</measure>'
+
+    text = ('<?xml version="1.0" encoding="UTF-8"?><score-partwise><part-list><score-part id="P1">'
+            '<part-name>Guitar</part-name></score-part></part-list><part id="P1">'
+            + measure(1, FULL, f"<attributes>{FOUR_FOUR}</attributes>") + measure(2, FULL)
+            + measure(3, THREE) + measure(2, THREE) + measure(5, FULL) + "</part></score-partwise>")
+    path = tmp_path / "numbers.musicxml"
+    path.write_text(text, encoding="utf-8")
+    assert uneven_bars(read_notation(path)) == {
+        "3": UnevenBar("Bar 3 adds up to 3 beats, not 4.", rest_only=False)}
+
+
+def test_a_bar_with_a_note_that_names_no_voice_is_not_listed(tmp_path):
+    # Two layers written with <backup> but without <voice>: the count per voice is unknown.
+    no_voice = "".join(n.replace("<voice>1</voice>", "") for n in [xml_note("C", 5)] * 4)
+    layered = no_voice + BACK.format(4) + xml_note("E", 3, 2).replace("<voice>1</voice>", "")
+    assert check(tmp_path, [FULL, layered, FULL]) == {}
+
+
 def test_no_time_signature_means_no_check(tmp_path):
     assert check(tmp_path, [FULL, THREE, FULL], "<divisions>1</divisions>") == {}
 
@@ -181,13 +230,13 @@ def test_no_hint_without_uneven_bars():
 def test_hint_for_one_marked_bar():
     assert bar_hints(bars(["6"])) == [
         "Bar 6 does not add up to its time signature: a note or a rest is probably missing or misread "
-        "there. " + MARKED]
+        "there. " + MARK]
 
 
 def test_hint_for_several_marked_bars():
     assert bar_hints(bars(["5", "6", "12"])) == [
         "3 bars do not add up to their time signature (bars 5, 6 and 12): notes or rests are probably "
-        "missing or misread there. They are marked ≠ above the tab."]
+        "missing or misread there. " + MARK]
 
 
 def test_a_long_list_of_bars_is_cut_short():
@@ -199,7 +248,7 @@ def test_a_long_list_of_bars_is_cut_short():
 def test_hints_for_bars_where_only_a_rest_is_missing():
     assert bar_hints(bars(mild=["8"])) == [
         "In bar 8 a voice stops early where the other one rests. Probably only a rest was not read, "
-        "which does not change the tab."]
+        "and the tab is right; a note missing at the end of that voice would look the same."]
     assert bar_hints(bars(mild=["8", "16"]))[0].startswith("In bars 8 and 16 a voice stops early")
 
 
@@ -269,8 +318,9 @@ def test_a_scan_shows_its_uneven_bars(piece):
         # Still there on the next view (not a one-time notice), and after the instrument changes.
         assert marks(s.view()) == marks(v)
         assert marks(s.set_instrument({"capo": 2})) == marks(v)
-        # Also with the sheet music hidden.
+        # The view says the same whether or not the page shows the sheet music.
         assert marks(s.set_display({"show_notation": False})) == marks(v)
+        assert marks(s.set_display({"show_notation": True})) == marks(v)
     finally:
         s.close()
 

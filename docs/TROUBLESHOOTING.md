@@ -98,10 +98,26 @@ section) when the cause is unclear.
   the tools under "Fixing scanner mistakes" when another note sounds at that moment;
   otherwise use **Edit in MuseScore…**. The mark goes away when the bar adds up again.
 - "In bar 8 a voice stops early where the other one rests. Probably only a rest was not
-  read" names bars that are not marked: the tab is very likely right there.
-- The check is made for scans only, and not for a short first or last bar (a pickup). It
-  cannot see a wrong pitch or a note missing from inside a chord. The rules are in
-  `src/tabapp/barcheck.py`.
+  read" names bars that are not marked: printed music gives each voice its own rest and
+  scanners often read one of the two, so the tab is probably right there. A note missing at
+  the very end of that voice would look the same, so glance at those bars too.
+- The check is made for scans only. It leaves alone a short first or last bar (a pickup),
+  two short neighbours that together make one bar (a bar split by a repeat sign), bars that
+  share their number with another bar, and bars with notes that name no voice. A bar that
+  holds only rests has no column in the tab, so its "≠" shows only with **Show sheet music**
+  on. The check cannot see a wrong pitch or a note missing from inside a chord. The rules
+  are in `src/tabapp/barcheck.py`.
+
+### "The scanner stopped before it had read the whole file." / "homr stopped with an error."
+
+- **Cause:** homr ended with an error. The first message means it had already written part
+  of the piece (the first pages of a PDF, say); Tab Solver does not open a part as if it were
+  the whole. The second means it wrote nothing and did not say the page has no music: most
+  often its model files are missing and could not be downloaded. The lines under the message
+  are homr's own last output lines (without Python stack traces); `app.log` has them all.
+- **Fix:** for a PDF, scan the pages with music one at a time, or set **Scanner…** → **Read
+  pages with** to **Automatic** or **Always Audiveris**. For missing model files run
+  `"%LOCALAPPDATA%\Programs\homr\Scripts\homr.exe" --init` once while online.
 
 ### "Editing in MuseScore needs the free program MuseScore Studio, which was not found on this computer."
 

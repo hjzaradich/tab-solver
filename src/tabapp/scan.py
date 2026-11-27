@@ -54,6 +54,10 @@ _RESULT_SUFFIXES = (".mxl", ".musicxml", ".xml")
 _TAIL_LINES = 8
 _NO_MUSIC = "The scanner did not find any music in this file."
 _NO_STAFF_LINES = "It could not find staff lines: the picture may be too small, blurred or tilted."
+_STOPPED_EARLY = "The scanner stopped before it had read the whole file."
+_HOMR_FAILED = "homr stopped with an error."
+# What homr prints for a page on which it finds no music.
+_HOMR_NO_MUSIC = "No noteheads or clefs found"
 # WHY: Audiveris starts a new "movement" at every indented system and exports each
 # movement of a page to the SAME file name, so all but the last were silently lost
 # (a phone photo kept 5 of its 15 bars). With indentations ignored a page is one score.
@@ -76,8 +80,11 @@ NO_HAIRPINS = ("org.audiveris.omr.sheet.curve.WedgesBuilder.minLengthLow=1000",
 CURVED_PAGE = ("org.audiveris.omr.sheet.grid.LinesRetriever.maxSlopeDiff=0.3",
                "org.audiveris.omr.sheet.grid.LinesRetriever.maxFilamentRotation=0.5",
                "org.audiveris.omr.sheet.grid.StaffProjector.gapThreshold=1.2")
-# Java stack-trace lines, which mean nothing to a player: "at …", "java.…", "Caused by…", "... 12 more".
-_TRACE_LINE = re.compile(r"(at |java\.|Caused by|\.\.\. \d+ more)")
+# Stack-trace lines, which mean nothing to a player. Java (Audiveris): "at …", "java.…",
+# "Caused by…", "... 12 more". Python (homr): "Traceback (most recent call last):" and the
+# rows of ^ and ~ under a source line; its 'File "…", line N' lines are dropped together
+# with the source line after each (see _tail).
+_TRACE_LINE = re.compile(r"(at |java\.|Caused by|\.\.\. \d+ more|Traceback \(most recent call last\)|[\^~ ]+$)")
 _SHEETS = re.compile(r"(\d+) sheets in ")
 _INVALID_SHEET = re.compile(r"Sheet \S*#(\d+) flagged as invalid")
 _LOST_MEASURE = re.compile(r"Error visiting Measure\{#(\d+)\}")
@@ -317,11 +324,29 @@ def _no_music_message(lines: Sequence[str]) -> str:
     parts = [_NO_MUSIC]
     if any("No regularly spaced lines found" in line for line in lines):
         parts.append(_NO_STAFF_LINES)
-    details = [d for d in (_detail(line) for line in lines) if not _TRACE_LINE.match(d)]
+    return "\n".join(parts + _tail(lines))
+
+
+def _failure_message(lead: str, lines: Sequence[str]) -> str:
+    """The player's error text for a run that failed in another way: ``lead`` and the clean log tail."""
+    return "\n".join([lead] + _tail(lines))
+
+
+def _tail(lines: Sequence[str]) -> list[str]:
+    """The last few output lines worth showing: no stack traces, no repeats."""
+    details = []
+    after_file_line = False
+    for detail in map(_detail, lines):
+        if after_file_line:  # the source line Python prints under 'File "…", line N, in f'
+            after_file_line = False
+            continue
+        if detail.startswith('File "'):
+            after_file_line = True
+        elif not _TRACE_LINE.match(detail):
+            details.append(detail)
     # Repeats are dropped keeping the LAST copy, since the tail is about how the run ended.
     unique = list(dict.fromkeys(reversed(details)))[::-1]
-    parts.extend(unique[-_TAIL_LINES:])
-    return "\n".join(parts)
+    return unique[-_TAIL_LINES:]
 
 
 def _detail(line: str) -> str:
@@ -359,17 +384,21 @@ def kill_tree(proc: subprocess.Popen) -> None:
 
 def run_scan(command: Sequence[str], out_dir: Path, *, timeout: float = 1800.0,
              on_output: Callable[[str], None] | None = None,
-             on_start: Callable[[subprocess.Popen], None] | None = None) -> list[Path]:
+             on_start: Callable[[subprocess.Popen], None] | None = None,
+             need_clean_exit: bool = False) -> list[Path]:
     """Run the scanner ``command`` and return the MusicXML files it wrote below ``out_dir``.
 
     Each non-blank output line, stripped, is passed to ``on_output`` (from a reader
     thread). ``on_start`` receives the process as soon as it runs, so a caller can stop
     it early with ``kill_tree``. Success is judged by the files, not by the exit code,
-    which Audiveris does not document. The files come in natural order of their
-    path relative to ``out_dir`` (``mvt2`` before ``mvt10``). Raises ``ScanError`` when
-    the scanner cannot start or takes longer than ``timeout`` seconds (it is then
-    stopped), and ``NoMusicError`` when it writes no music; the error's ``output``
-    holds the lines printed so far.
+    which Audiveris does not document; with ``need_clean_exit`` a non-zero exit code is a
+    failure even when files were written (homr writes one file per page as it goes and
+    exits 1 when a later page fails, so its files alone prove nothing). The files come
+    in natural order of their path relative to ``out_dir`` (``mvt2`` before ``mvt10``).
+    Raises ``ScanError`` when the scanner cannot start, takes longer than ``timeout``
+    seconds (it is then stopped) or, with ``need_clean_exit``, stops with an error after
+    writing something; and ``NoMusicError`` when it writes no music. The error's
+    ``output`` holds the lines printed so far.
     """
     out_dir = Path(out_dir)
     try:
@@ -421,6 +450,9 @@ def run_scan(command: Sequence[str], out_dir: Path, *, timeout: float = 1800.0,
     if not files:
         output = list(lines)  # a copy: a reader that outlived the join may still append
         raise NoMusicError(_no_music_message(output), output)
+    if need_clean_exit and proc.returncode != 0:
+        output = list(lines)
+        raise ScanError(_failure_message(_STOPPED_EARLY, output), output)
     return sorted(files, key=lambda p: _natural_key(p.relative_to(out_dir).as_posix()))
 
 
@@ -503,27 +535,41 @@ def transcribe_homr(command: Sequence[str], out_dir: Path, *, timeout: float = 1
 
     One run, no second reading and no salvage: homr straightens a bent page itself.
     Its report is empty, since homr's log says nothing ``ScanReport`` records. Raises
-    as ``run_scan`` does; homr prints "No noteheads or clefs found" for a page without music.
+    as ``run_scan`` does, with these differences: a non-zero exit code is a failure even
+    when a file was written (a PDF of which only the first pages were read), and a run
+    that wrote nothing without saying "No noteheads or clefs found" (homr's words for a
+    page without music) raises a plain ``ScanError`` "homr stopped with an error.", since
+    it failed for another reason (its model files could not be downloaded, say).
     """
-    files = run_scan(command, out_dir, timeout=timeout, on_output=on_output, on_start=on_start)
+    try:
+        files = run_scan(command, out_dir, timeout=timeout, on_output=on_output, on_start=on_start,
+                         need_clean_exit=True)
+    except NoMusicError as e:
+        if any(_HOMR_NO_MUSIC in line for line in e.output):
+            raise
+        raise ScanError(_failure_message(_HOMR_FAILED, e.output), e.output) from None
     report = ScanReport(sheets=None, invalid_sheets=(), interline=None, clefless_staves=0)
     return ScanResult(files, report, (), engine="homr")
 
 
 def first_reading(attempts: Sequence[Attempt],
-                  on_fallback: Callable[[str, str], None] | None = None) -> ScanResult:
+                  on_fallback: Callable[[str, str], None] | None = None,
+                  stopped: Callable[[], bool] | None = None) -> ScanResult:
     """Run ``attempts`` in order and return the first result; a later one names the first in ``fallback_from``.
 
     When an attempt raises ``ScanError`` and another follows, ``on_fallback(failed,
     next)`` is called with the two programs' ids and the next one is run. When the last
     one fails too, ITS error is raised: the player reads about the program that was
-    tried last. ``attempts`` must not be empty.
+    tried last. ``stopped()`` is asked after every failure: when it says True the
+    failure is raised at once and no other program is started. WHY: a program that was
+    killed because the app is closing "fails" too, and must not be answered by starting
+    the other one. ``attempts`` must not be empty.
     """
     for i, attempt in enumerate(attempts):
         try:
             result = attempt.run()
         except ScanError as e:
-            if i + 1 == len(attempts):
+            if i + 1 == len(attempts) or (stopped is not None and stopped()):
                 raise
             following = attempts[i + 1].engine
             log.warning("%s could not read the page (%s); trying %s", ENGINE_NAMES[attempt.engine],

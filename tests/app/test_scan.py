@@ -845,3 +845,83 @@ def test_first_reading_keeps_the_report_of_the_program_that_read_the_page():
     report = ScanReport(sheets=2, invalid_sheets=(2,), interline=11, clefless_staves=1, lost_measures=(5,))
     result = first_reading([Attempt("audiveris", lambda: ScanResult([Path("a.mxl")], report, (2,)))])
     assert (result.report, result.skipped_sheets, result.engine) == (report, (2,), "audiveris")
+
+
+# --- fixes after the review: a half-finished run, Python stack traces, closing ---
+
+def half_done_homr(page, *more):
+    """A homr that writes a file for "page 1", then fails on "page 2" and exits 1."""
+    code = f"""
+        import sys
+        open(sys.argv[1], "w", encoding="utf-8").write("<score-partwise/>")
+        print("Processing page 2", flush=True)
+        print("An error occurred while processing input-2.png: No noteheads or clefs found", flush=True)
+        sys.exit(1)
+    """
+    return [*python(code), str(page.with_suffix(".musicxml")), *more]
+
+
+def test_a_homr_run_that_failed_after_writing_a_file_is_a_failure(tmp_path):
+    page = page_for_homr(tmp_path / "homr", "input.pdf")
+    with pytest.raises(ScanError) as e:
+        transcribe_homr(half_done_homr(page), page.parent)
+    assert not isinstance(e.value, NoMusicError)
+    assert str(e.value).split("\n")[0] == "The scanner stopped before it had read the whole file."
+    assert "No noteheads or clefs found" in str(e.value) and e.value.output[0] == "Processing page 2"
+    assert (page.parent / "input.musicxml").is_file()  # it WAS written, and is not trusted
+
+
+def test_run_scan_trusts_the_files_unless_told_otherwise(tmp_path):
+    page = page_for_homr(tmp_path / "x")
+    assert [f.name for f in run_scan(half_done_homr(page), page.parent)] == ["input.musicxml"]
+    with pytest.raises(ScanError, match="stopped before it had read the whole file"):
+        run_scan(half_done_homr(page), page.parent, need_clean_exit=True)
+    # Exit code 0 with files is fine either way.
+    assert run_scan(fake_homr("page", page), page.parent, need_clean_exit=True)
+
+
+TRACEBACK = [
+    "Downloading the models",
+    "Traceback (most recent call last):",
+    'File "C:\\p\\homr\\main.py", line 12, in download',
+    "urlopen(url)",
+    "^^^^^^^^^^^^",
+    'File "C:\\p\\urllib\\request.py", line 215, in urlopen',
+    "return opener.open(url, data, timeout)",
+    "~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^",
+    "urllib.error.URLError: <urlopen error [Errno 11001] getaddrinfo failed>",
+]
+
+
+def test_homr_failing_for_another_reason_does_not_say_no_music(tmp_path):
+    page = page_for_homr(tmp_path / "homr")
+    code = "import sys\n" + "".join(f"print({line!r}, flush=True)\n" for line in TRACEBACK) + "sys.exit(1)"
+    with pytest.raises(ScanError) as e:
+        transcribe_homr([sys.executable, "-c", code], page.parent)
+    assert not isinstance(e.value, NoMusicError)
+    assert str(e.value).split("\n") == [
+        "homr stopped with an error.", "Downloading the models",
+        "urllib.error.URLError: <urlopen error [Errno 11001] getaddrinfo failed>"]
+    assert e.value.output == TRACEBACK  # the log keeps every line
+
+
+def test_error_tail_drops_python_stack_traces(tmp_path):
+    code = "".join(f"print({line!r}, flush=True)\n" for line in TRACEBACK)
+    with pytest.raises(NoMusicError) as e:
+        run_scan([sys.executable, "-c", code], tmp_path / "o")
+    assert str(e.value).split("\n")[1:] == [TRACEBACK[0], TRACEBACK[-1]]
+
+
+def test_first_reading_starts_nothing_after_a_stop():
+    def killed():
+        raise NoMusicError("The scanner did not find any music in this file.", [])
+
+    fallbacks = []
+    with pytest.raises(NoMusicError):
+        first_reading([Attempt("homr", killed), Attempt("audiveris", lambda: pytest.fail("must not run"))],
+                      lambda *names: fallbacks.append(names), stopped=lambda: True)
+    assert fallbacks == []
+    # Not stopped: the fallback runs as usual.
+    result = first_reading([Attempt("homr", killed), Attempt("audiveris", lambda: result_of("b.mxl"))],
+                           stopped=lambda: False)
+    assert result.engine == "audiveris" and result.fallback_from == "homr"

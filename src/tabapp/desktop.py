@@ -131,7 +131,7 @@ class Bridge:
     def choose_scanner(self, engine: str = "audiveris") -> dict | None:
         """Choose where the scanning program ``engine`` ("homr" or "audiveris") is: the new
         view, None when cancelled, or ``{"error"}``."""
-        if engine not in ENGINE_NAMES:  # before any dialog opens
+        if not isinstance(engine, str) or engine not in ENGINE_NAMES:  # before any dialog opens
             raise SessionError("That scanner is not known.")
         path = self._dialog("OPEN", allow_multiple=False, file_types=_PROGRAM_TYPES)
         return None if path is None else self._session.set_scanner_path(engine, str(path))

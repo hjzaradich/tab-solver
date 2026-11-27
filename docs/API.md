@@ -583,7 +583,7 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.moments[].onset` | float | Quarter notes from the start of the piece |
 | `score.moments[].flag` | string or null | `"unplayable"` beats `"close_call"` beats `null`; colours the column |
 | `score.moments[].flag_titles` | list of strings | Distinct titles of this moment's flags, so the column can be described in words |
-| `score.moments[].bar_check` | string or null | For a scanned piece (`document.kind == "scan"`): the sentence about this column's bar when the bar does not add up to its time signature, e.g. `Bar 6: a voice adds up to 3 beats, not 4.` (`uneven_bars` in `src/tabapp/barcheck.py`); the same on every column of the bar. The page puts "≠" after the bar's number, with the sentence as its tooltip. `null` for a bar that adds up, a bar where probably only a rest was not read, and every bar of a piece that was not scanned |
+| `score.moments[].bar_check` | string or null | For a scanned piece (`document.kind == "scan"`): the sentence about this column's bar when the bar does not add up to its time signature, e.g. `Bar 6: a voice adds up to 3 beats, not 4.` (`uneven_bars` in `src/tabapp/barcheck.py`, which also lists the bars that are never marked: pickup bars, the halves of a bar split by a repeat, bars sharing a number); the same on every column of the bar. The page puts "≠" after the bar's number, with the sentence as its tooltip. `null` for a bar that adds up, a bar where probably only a rest was not read, and every bar of a piece that was not scanned |
 | `score.moments[].notes` | list | The notes that **start** here, by id (empty for an extra moment) |
 | `score.moments[].extra` | bool | True for a column added for the sheet music where only a rest or a tie continuation begins: the tab draws nothing there, and with the sheet music off the page leaves it out. Always false when `score.notation` is null |
 | `score.moments[].key` | int | Key signature in force, in fifths (2 = two sharps, -3 = three flats; 0 before any `<key>`, and without notation) |
@@ -695,14 +695,13 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 | Key | Meaning |
 | --- | --- |
 | `scan.state` | `"idle"`, `"running"` or `"error"` |
-| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`; it starts with `Second try, for a curved page. ` while Audiveris reads a page that bends a second time, and is `<program> could not read this page. Trying <other program>…` when the fallback starts); the error text on error. An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
+| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`; it starts with `Second try, for a curved page. ` while Audiveris reads a page that bends a second time, and is `<program> could not read this page. Trying <other program>…` when the fallback starts); the error text on error (first line `The scanner did not find any music in this file.`, `The scanner took too long and was stopped.`, `The scanner could not be started: <reason>`, `The scanner stopped before it had read the whole file.` (homr exited with an error after writing something) or `homr stopped with an error.`). An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
 | `scan.file` | Display name of the file being scanned |
 
 ### scanner
 
-| Key | Meaning |
-| --- | --- |
-Everything the Scanner dialog shows, texts included; the page only lays it out.
+Everything the Scanner dialog shows, with its texts; the page lays it out and adds only the
+**Choose location…** button of each program (in the app window).
 
 | Key | Meaning |
 | --- | --- |
