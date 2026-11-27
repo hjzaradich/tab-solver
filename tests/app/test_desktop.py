@@ -170,7 +170,23 @@ def test_choose_scanner(session, window, tmp_path):
     window.result = (str(exe),)
     v = bridge_for(session, window).choose_scanner()
     assert v["scanner"]["found"] is True
+    assert [(p["id"], p["path"]) for p in v["scanner"]["programs"]] == [("homr", ""), ("audiveris", str(exe))]
     assert window.calls[0][1]["file_types"] == ("Programs (*.exe)", "All files (*.*)")
+
+
+def test_choose_scanner_for_homr(session, window, tmp_path):
+    exe = tmp_path / "homr.exe"
+    exe.write_bytes(b"")
+    window.result = (str(exe),)
+    v = bridge_for(session, window).choose_scanner("homr")
+    homr, audiveris = v["scanner"]["programs"]
+    assert (homr["id"], homr["path"], homr["found"]) == ("homr", str(exe), True)
+    assert (audiveris["id"], audiveris["path"]) == ("audiveris", "")  # untouched
+
+
+def test_choose_scanner_refuses_an_unknown_program_before_any_dialog(session, window):
+    assert bridge_for(session, window).choose_scanner("../x") == {"error": "That scanner is not known."}
+    assert window.calls == []
 
 
 def test_choose_musescore(session, window, tmp_path):

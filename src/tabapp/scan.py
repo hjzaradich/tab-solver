@@ -1,15 +1,23 @@
-"""Running the external program Audiveris to turn a scanned page into MusicXML.
+"""Running the external scanning programs that turn a scanned page into MusicXML.
 
-This module knows how to find Audiveris, build its command lines, run it with a
-time limit, stop it (with every process it started), turn its log lines into
-short progress text and a ``ScanReport`` (sheets, invalid sheets, staff-line
-spacing, staves without a clef, bars lost on the way out), and collect the
-MusicXML files it wrote. ``transcribe`` runs a whole scan: one Audiveris run; a
-second reading with looser staff-line settings when the first could not read
-every clef (the sign of a page that bends, as in a photo of an open book); and
-an export-only run that saves the good sheets when one sheet without music
-spoiled the first. It knows nothing about the session; ``session.py`` runs
-``transcribe`` in a background thread.
+Two programs can read a page: **homr** (reads photos of sheet music best) and
+**Audiveris** (reads PDFs and clean scans). This module knows how to find each,
+build its command lines, run it with a time limit, stop it (with every process it
+started), turn its log lines into short progress text and collect the MusicXML
+files it wrote. ``engine_order`` decides which program reads a file, and in which
+order they are tried; ``first_reading`` runs them in that order until one
+succeeds.
+
+For Audiveris there is more: a ``ScanReport`` read from its log (sheets, invalid
+sheets, staff-line spacing, staves without a clef, bars lost on the way out), and
+``transcribe``, which runs a whole Audiveris scan: one run; a second reading with
+looser staff-line settings when the first could not read every clef (the sign of
+a page that bends, as in a photo of an open book); and an export-only run that
+saves the good sheets when one sheet without music spoiled the first.
+``transcribe_homr`` is homr's whole scan: one run.
+
+It knows nothing about the session; ``session.py`` runs ``first_reading`` in a
+background thread.
 """
 
 from __future__ import annotations
@@ -28,7 +36,19 @@ from typing import Callable, Iterable, Sequence
 log = logging.getLogger("tabapp")
 
 AUDIVERIS_URL = "https://github.com/Audiveris/audiveris/releases/latest"
+HOMR_URL = "https://github.com/liebharc/homr"
 SCAN_SUFFIXES = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp")
+
+#: The scanning programs, by id, with the name the player sees.
+ENGINE_NAMES = {"homr": "homr", "audiveris": "Audiveris"}
+#: What the "which program reads my pages" setting can be.
+ENGINE_CHOICES = ("auto", "homr", "audiveris")
+# WHY this order: on the owner's phone photo homr put 109 of 110 printed notes in the
+# right place and Audiveris 87 (docs/DECISIONS.md, "A second scanner"), so homr reads
+# pictures first. homr reads one staff at a time and was only tried on a one-page PDF,
+# so Audiveris, which is built for whole scores, keeps PDFs. The other program is the
+# fallback either way.
+_AUTO_ORDER = {True: ("audiveris", "homr"), False: ("homr", "audiveris")}  # key: is it a PDF?
 
 _RESULT_SUFFIXES = (".mxl", ".musicxml", ".xml")
 _TAIL_LINES = 8
@@ -62,6 +82,8 @@ _SHEETS = re.compile(r"(\d+) sheets in ")
 _INVALID_SHEET = re.compile(r"Sheet \S*#(\d+) flagged as invalid")
 _LOST_MEASURE = re.compile(r"Error visiting Measure\{#(\d+)\}")
 _INTERLINE = re.compile(r"Scale\{.*?interline\(\s*\d+\s*,\s*(\d+)\s*,\s*\d+\s*\)")
+# homr numbers the rows of music ("staff images") from 0.
+_HOMR_ROW = re.compile(r"Running TrOmr inference on staff image (\d+)")
 # Without this flag Windows opens a console window for the scanner (and for taskkill).
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
@@ -125,11 +147,23 @@ class ScanReport:
 class ScanResult:
     """A finished transcription: MusicXML ``files`` (natural order), the ``report`` of
     the reading that produced them, and the sheets without music that were left out
-    (``()`` normally)."""
+    (``()`` normally). ``engine`` is the program that read the page (a key of
+    ``ENGINE_NAMES``); ``fallback_from`` is the program that was tried first and
+    failed, when there was one."""
 
     files: list[Path]
     report: ScanReport
     skipped_sheets: tuple[int, ...]
+    engine: str = "audiveris"
+    fallback_from: str | None = None
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One program's go at reading a page: ``run()`` returns its ``ScanResult`` or raises ``ScanError``."""
+
+    engine: str
+    run: Callable[[], ScanResult]
 
 
 def find_audiveris(configured: str = "") -> Path | None:
@@ -155,6 +189,30 @@ def find_audiveris(configured: str = "") -> Path | None:
         if Path(candidate).is_file():
             return Path(candidate)
     return which_program("Audiveris")
+
+
+def find_homr(configured: str = "") -> Path | None:
+    """The homr program to run, or ``None`` when it is not on this computer.
+
+    Returns the first existing file among: ``configured`` (when non-empty), ``$HOMR_EXE``,
+    ``%LOCALAPPDATA%\\Programs\\homr\\Scripts\\homr.exe`` (the folder the README's install
+    commands use), ``%USERPROFILE%\\.local\\bin\\homr.exe`` (where ``uv tool install`` puts
+    it), and ``homr`` on the ``PATH`` (a ``.exe`` only, see ``which_program``). Unset
+    environment variables are skipped. The file system is checked on every call.
+    """
+    candidates: list[str] = []
+    if configured:
+        candidates.append(configured)
+    if os.environ.get("HOMR_EXE"):
+        candidates.append(os.environ["HOMR_EXE"])
+    for var, rel in (("LOCALAPPDATA", ("Programs", "homr", "Scripts", "homr.exe")),
+                     ("USERPROFILE", (".local", "bin", "homr.exe"))):
+        if os.environ.get(var):
+            candidates.append(str(Path(os.environ[var], *rel)))
+    for candidate in candidates:
+        if Path(candidate).is_file():
+            return Path(candidate)
+    return which_program("homr")
 
 
 def which_program(name: str) -> Path | None:
@@ -192,12 +250,42 @@ def audiveris_export_command(exe: Path, book: Path, out_dir: Path, sheets: Seque
             "-constant", NO_MOVEMENT_SPLIT, "--", str(book)]
 
 
+def homr_command(exe: Path, src: Path) -> list[str]:
+    """The homr command that reads ``src``; homr writes ``<stem>.musicxml`` NEXT TO ``src``.
+
+    So ``src`` must lie in a folder of its own, which is then the scan's output folder.
+    """
+    # WHY --no-title: finding the piece's title takes seconds of text recognition, and
+    # the app shows the file's name, never the title.
+    return [str(exe), "--no-title", str(src)]
+
+
+def engine_order(suffix: str, choice: str, found: Iterable[str]) -> list[str]:
+    """The programs to try on a file with ``suffix``, best first; ``[]`` when none can.
+
+    ``choice`` is one of ``ENGINE_CHOICES``: a program's id means "only that one";
+    ``"auto"`` means homr first for pictures and Audiveris first for PDFs, each with the
+    other as its fallback. ``found`` are the ids of the programs on this computer;
+    the others are left out.
+    """
+    wanted = _AUTO_ORDER[suffix.lower() == ".pdf"] if choice == "auto" else (choice,)
+    have = set(found)
+    return [engine for engine in wanted if engine in have]
+
+
 def progress_message(line: str) -> str | None:
     """Short progress text for one scanner output line, or ``None`` to keep the current text."""
     if "StepMonitoring" in line:
         return _STEP_TEXT.get(_detail(line), "Working…")
     # The export-only salvage run prints no steps, only "Exporting sheet…" and "exported to".
     if "exported to" in line or "Exporting sheet" in line:
+        return "Finishing…"
+    # homr: it finds the staves on the whole page, then reads them one row at a time.
+    if line.startswith("Starting Inference"):
+        return "Finding the staves…"
+    if m := _HOMR_ROW.match(line):
+        return f"Reading row {int(m.group(1)) + 1}…"
+    if line.startswith("Result was written to"):
         return "Finishing…"
     return None
 
@@ -406,6 +494,47 @@ def transcribe(command: Sequence[str], export_command: Callable[[Path, Sequence[
         # The export run is where a bar can get lost; everything else was found by the first run.
         report = replace(report, lost_measures=read_scan_output(exported).lost_measures)
     return ScanResult(files, report, skipped)
+
+
+def transcribe_homr(command: Sequence[str], out_dir: Path, *, timeout: float = 1800.0,
+                    on_output: Callable[[str], None] | None = None,
+                    on_start: Callable[[subprocess.Popen], None] | None = None) -> ScanResult:
+    """Run the homr ``command`` (``homr_command``) whose input lies in ``out_dir``.
+
+    One run, no second reading and no salvage: homr straightens a bent page itself.
+    Its report is empty, since homr's log says nothing ``ScanReport`` records. Raises
+    as ``run_scan`` does; homr prints "No noteheads or clefs found" for a page without music.
+    """
+    files = run_scan(command, out_dir, timeout=timeout, on_output=on_output, on_start=on_start)
+    report = ScanReport(sheets=None, invalid_sheets=(), interline=None, clefless_staves=0)
+    return ScanResult(files, report, (), engine="homr")
+
+
+def first_reading(attempts: Sequence[Attempt],
+                  on_fallback: Callable[[str, str], None] | None = None) -> ScanResult:
+    """Run ``attempts`` in order and return the first result; a later one names the first in ``fallback_from``.
+
+    When an attempt raises ``ScanError`` and another follows, ``on_fallback(failed,
+    next)`` is called with the two programs' ids and the next one is run. When the last
+    one fails too, ITS error is raised: the player reads about the program that was
+    tried last. ``attempts`` must not be empty.
+    """
+    for i, attempt in enumerate(attempts):
+        try:
+            result = attempt.run()
+        except ScanError as e:
+            if i + 1 == len(attempts):
+                raise
+            following = attempts[i + 1].engine
+            log.warning("%s could not read the page (%s); trying %s", ENGINE_NAMES[attempt.engine],
+                        str(e).split("\n", 1)[0], ENGINE_NAMES[following])
+            if on_fallback is not None:
+                on_fallback(attempt.engine, following)
+            continue
+        log.info("the page was read by %s", ENGINE_NAMES[attempt.engine])
+        return replace(result, engine=attempt.engine,
+                       fallback_from=attempts[0].engine if i > 0 else None)
+    raise ValueError("no scanning program to try")
 
 
 def _second_reading(retry_command: Callable[[Path, Sequence[int]], Sequence[str]], out_dir: Path,

@@ -1,3 +1,5 @@
+import pytest
+
 from tabapp.settings import Settings, data_dir
 
 
@@ -6,8 +8,8 @@ def test_data_dir_honours_env(tmp_path):
 
 
 def test_round_trip():
-    s = Settings(audiveris_path="C:/x/Audiveris.exe", instrument={"preset": "bass-4"},
-                 show_notation=True)
+    s = Settings(audiveris_path="C:/x/Audiveris.exe", homr_path="C:/y/homr.exe", scan_engine="homr",
+                 instrument={"preset": "bass-4"}, show_notation=True)
     s.save()
     assert Settings.load() == s
     assert not (data_dir() / "settings.json.tmp").exists()
@@ -59,3 +61,16 @@ def test_musescore_path_round_trips_and_needs_a_string():
     assert Settings.load().musescore_path == "C:/x/MuseScore4.exe"
     (data_dir() / "settings.json").write_text('{"musescore_path": 5}', encoding="utf-8")
     assert Settings.load().musescore_path == ""
+
+
+@pytest.mark.parametrize("value", ['"both"', "5", "null", '""'])
+def test_an_unknown_scan_engine_falls_back_to_automatic(value):
+    (data_dir() / "settings.json").write_text(
+        '{"scan_engine": %s, "homr_path": 7, "audiveris_path": "a"}' % value, encoding="utf-8")
+    assert Settings.load() == Settings(audiveris_path="a")
+
+
+@pytest.mark.parametrize("choice", ["auto", "homr", "audiveris"])
+def test_every_scan_engine_choice_survives_a_round_trip(choice):
+    Settings(scan_engine=choice, homr_path="h").save()
+    assert Settings.load() == Settings(scan_engine=choice, homr_path="h")

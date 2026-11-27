@@ -87,10 +87,14 @@ X-App-Token: $T
 Opens uploaded file bytes. The body is the raw file (`application/octet-stream`); the
 name travels only as `?name=` and is used as a label and for its suffix, never as a path.
 A scan file (`.pdf`, `.png`, ...) starts a scan and returns at once with
-`scan.state == "running"`. Scan refusals: `A scan is already running.`; `Scanning needs the
-free program Audiveris, which was not found on this computer. Install it, then try again.
-(Scanner… shows where Tab Solver looks.)`; `The scanner could not be started: <reason>` (the
-state stays `idle`); `Tab Solver is closing.` (after the session was closed).
+`scan.state == "running"`. Which program reads it (homr or Audiveris) is decided by
+`engine_order` in `src/tabapp/scan.py` from the file type, `scanner.engine` and the programs
+found. Scan refusals: `A scan is already running.`; `Scanning needs one of the free programs
+homr or Audiveris, and neither was found on this computer. Install one, then try again.
+(Scanner… shows where Tab Solver looks.)`; `The scanner is set to always use <program>, which
+was not found on this computer. Install it, or choose another setting under Scanner….`;
+`The scanner could not be started: <reason>` (the state stays `idle`); `Tab Solver is
+closing.` (after the session was closed).
 
 ```
 POST /api/open?name=Etude%201.musicxml
@@ -234,6 +238,26 @@ POST /api/display
 POST /api/display
 {"show_notation": "yes"}
 400 {"error": "That display setting is not valid."}
+```
+
+### POST /api/scan-engine
+
+Chooses which program reads scanned pages: `Session.set_scan_engine`. The body is
+`{"engine": "auto"}`, `{"engine": "homr"}` or `{"engine": "audiveris"}` (`ENGINE_CHOICES` in
+`src/tabapp/scan.py`). `"auto"` lets homr read pictures and Audiveris read PDFs, each with
+the other as its fallback; a program's id means only that program is ever tried. Anything
+else is refused with `That scanner setting is not valid.` The choice is saved in
+`settings.json`, comes back as `scanner.engine`, and does not affect a scan that is
+already running. Only the choice travels here, never a program's location.
+
+```
+POST /api/scan-engine
+{"engine": "homr"}
+200 <view>        (scanner.engine == "homr")
+
+POST /api/scan-engine
+{"engine": "both"}
+400 {"error": "That scanner setting is not valid."}
 ```
 
 ### POST /api/edit
@@ -422,9 +446,10 @@ GET /api/original?token=$T
 404 {"error": "Not found."}
 ```
 
-There is deliberately **no** route to set the scanner or MuseScore location: a route that
+There is deliberately **no** route to set a scanner's or MuseScore's location: a route that
 stores the path of a program the app later runs would be the riskiest thing the server could
-expose. See `Bridge.choose_scanner` and `Bridge.choose_musescore` below and
+expose (`POST /api/scan-engine` takes one of three fixed words, never a path; `/api/scanner`
+is deliberately not a route). See `Bridge.choose_scanner` and `Bridge.choose_musescore` below and
 [DECISIONS.md](DECISIONS.md).
 
 ---
@@ -449,9 +474,9 @@ Notation: `a.b` is key `b` inside object `a`; `a[].b` is key `b` of each item of
 | `presets` | list | The built-in instruments for the picker |
 | `score` | object or null | The solved piece; `null` when nothing is open |
 | `pins` | object | Note id (as a string) → `[string, fret]`, e.g. `{"0": [2, 5]}` |
-| `notices` | list of strings | One-time messages (e.g. `Removed 1 pin that no longer fits.`; after a scan: several movements, skipped pages, a small picture, staves without a clef, bars the scanner lost). Returned once, then cleared |
+| `notices` | list of strings | One-time messages (e.g. `Removed 1 pin that no longer fits.`; after a scan: one program could not read the page so the other did, several movements, skipped pages, a small picture, staves without a clef, bars the scanner lost). Returned once, then cleared |
 | `scan` | object | State of the background scan |
-| `scanner` | object | Where Audiveris is |
+| `scanner` | object | The scanning programs (homr and Audiveris), whether each was found, and which one reads pages |
 | `display` | object | How the piece is shown (the player's choice, saved in `settings.json`) |
 | `display.show_notation` | bool | Draw the sheet music above the tab (the **Show sheet music** switch). Default `false` |
 | `edits` | object | The history of corrections to the open piece (see [POST /api/edit](#post-apiedit)); cleared when a document opens or the part changes |
@@ -669,16 +694,32 @@ is what gives way. That is why `stats` counts `unplaced` and `released` separate
 | Key | Meaning |
 | --- | --- |
 | `scan.state` | `"idle"`, `"running"` or `"error"` |
-| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`; it starts with `Second try, for a curved page. ` while a page that bends is read a second time); the error text on error. An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
+| `scan.message` | Progress text while running (`progress_message` in `src/tabapp/scan.py`; it starts with `Second try, for a curved page. ` while Audiveris reads a page that bends a second time, and is `<program> could not read this page. Trying <other program>…` when the fallback starts); the error text on error. An error's first line is the sentence for the player; further lines are an optional second sentence (no staff lines found) and up to 8 of the scanner's last output lines, without stack traces |
 | `scan.file` | Display name of the file being scanned |
 
 ### scanner
 
 | Key | Meaning |
 | --- | --- |
-| `scanner.path` | The location the player chose, or `""` for automatic |
-| `scanner.found` | True when `find_audiveris` finds the program now |
-| `scanner.download_url` | `AUDIVERIS_URL`, the Audiveris releases page |
+Everything the Scanner dialog shows, texts included; the page only lays it out.
+
+| Key | Meaning |
+| --- | --- |
+| `scanner.engine` | Which program reads pages: `"auto"`, `"homr"` or `"audiveris"` (set by `POST /api/scan-engine`) |
+| `scanner.choices` | The three settings, in menu order |
+| `scanner.choices[].id` | The value sent as `engine` |
+| `scanner.choices[].label` | What the menu shows: `Automatic: homr for pictures, Audiveris for PDFs`, `Always homr`, `Always Audiveris` |
+| `scanner.programs` | One entry per program, homr first |
+| `scanner.programs[].id` | `"homr"` or `"audiveris"` (the argument of `Bridge.choose_scanner`) |
+| `scanner.programs[].name` | `homr` or `Audiveris` (`ENGINE_NAMES`) |
+| `scanner.programs[].found` | True when `find_homr` / `find_audiveris` finds the program now |
+| `scanner.programs[].path` | The location the player chose, or `""` for automatic |
+| `scanner.programs[].status` | `<name> found` or `<name> not found` |
+| `scanner.programs[].location` | The line under the status: the chosen location, else `Found automatically` when found, else `""` (no line) |
+| `scanner.programs[].about` | One or two sentences on what the program reads best and how it is installed |
+| `scanner.programs[].link_label` | `About homr` / `Get Audiveris` |
+| `scanner.programs[].download_url` | `HOMR_URL` / `AUDIVERIS_URL` |
+| `scanner.found` | True when at least one program is found, so scanning is possible at all |
 
 ### external
 
@@ -753,14 +794,14 @@ traceback); anything else is logged and becomes
 | --- | --- | --- |
 | `open_dialog()` | Native Open dialog (music, scans, projects, or all files), then `Session.open_path` | the view; `null` when cancelled; `{"error"}` |
 | `save_dialog(fmt)` | Asks `Session.export(fmt)` for the suggested name first (so "Open a piece first." comes before any dialog), shows a Save dialog, then `Session.export_to(fmt, path)` | `{"saved": "<full path>"}`, `{"cancelled": true}`, or `{"error"}` |
-| `choose_scanner()` | Native Open dialog for `*.exe`, then `Session.set_audiveris_path` (saved in settings) | the view; `null` when cancelled; `{"error"}` |
+| `choose_scanner(engine)` | `engine` is `"homr"` or `"audiveris"` (default); anything else is refused with `That scanner is not known.` before a dialog opens. Native Open dialog for `*.exe`, then `Session.set_scanner_path(engine, path)` (saved in settings) | the view; `null` when cancelled; `{"error"}` |
 | `choose_musescore()` | Native Open dialog for `*.exe`, then `Session.set_musescore_path` (saved in settings) | the view; `null` when cancelled; `{"error"}` |
-| `open_external(url)` | Opens `url` in the web browser, but only if it equals `AUDIVERIS_URL` or `MUSESCORE_URL` | `true`/`false` |
+| `open_external(url)` | Opens `url` in the web browser, but only if it equals `AUDIVERIS_URL`, `HOMR_URL` or `MUSESCORE_URL` | `true`/`false` |
 
 In browser mode there is no bridge: Open uses a file input and `POST /api/open`, Export
 uses a download link to `GET /api/export`, and the scanner and MuseScore dialogs say to use
-the desktop app (or the `AUDIVERIS_EXE` / `MUSESCORE_EXE` environment variable) to change a
-program's location.
+the desktop app (or the `AUDIVERIS_EXE` / `HOMR_EXE` / `MUSESCORE_EXE` environment variable) to
+change a program's location.
 
 ---
 

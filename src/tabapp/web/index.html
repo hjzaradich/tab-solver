@@ -247,13 +247,14 @@
 
 <div id="scanner-dialog" class="dialog" role="dialog" aria-modal="false" aria-labelledby="scanner-title" hidden>
   <h2 id="scanner-title" class="dialog-title">Scanner</h2>
-  <p class="scanner-status"><span id="scanner-dot" class="dot" aria-hidden="true"></span><span id="scanner-found"></span></p>
-  <p id="scanner-path" class="scanner-path"></p>
-  <p class="help">Scanning PDFs and images uses the free program Audiveris. Install it once and Tab Solver finds it by itself.</p>
-  <p id="scanner-link-line"><a id="scanner-link" class="link" target="_blank" rel="noopener">Get Audiveris</a></p>
+  <p class="help">Scanning PDFs and pictures uses a free program installed on this computer. Tab Solver knows two.</p>
+  <label class="field">
+    <span class="field-label">Read pages with</span>
+    <select id="scanner-engine" name="scanner-engine"></select>
+  </label>
+  <div id="scanner-programs"></div>
   <p id="scanner-desktop-only" class="help">To choose a different location, use the desktop app.</p>
   <div class="dialog-actions">
-    <button type="button" id="scanner-choose" class="button" hidden>Choose location…</button>
     <button type="button" id="scanner-close" class="button">Close</button>
   </div>
 </div>

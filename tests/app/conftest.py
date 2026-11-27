@@ -20,6 +20,19 @@ def _temp(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_homr(monkeypatch):
+    """Safety net: a session never finds a homr installed on this computer, only one a test
+    configures (``Settings(homr_path=...)``). WHY: with the real program found, every scan
+    test of a picture would run it first (it reads pictures before Audiveris does)."""
+    from pathlib import Path
+
+    def only_configured(configured: str = ""):
+        return Path(configured) if configured and Path(configured).is_file() else None
+
+    monkeypatch.setattr("tabapp.session.find_homr", only_configured)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_window(monkeypatch):
     """Safety net: no test may open a native window; tests that need the window path fake it."""
     monkeypatch.setattr("tabapp.__main__.webview_available", lambda: False)

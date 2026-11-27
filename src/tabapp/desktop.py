@@ -24,7 +24,7 @@ from pathlib import Path
 
 from tabapp.musescore import MUSESCORE_URL
 from tabapp.project import PROJECT_SUFFIX
-from tabapp.scan import AUDIVERIS_URL, SCAN_SUFFIXES
+from tabapp.scan import AUDIVERIS_URL, ENGINE_NAMES, HOMR_URL, SCAN_SUFFIXES
 from tabapp.server import AppServer
 from tabapp.session import Session, SessionError
 
@@ -44,8 +44,8 @@ _OPEN_TYPES = (
 _PROGRAM_TYPES = ("Programs (*.exe)", "All files (*.*)")
 _SAVE_LABELS = {".txt": "Text", ".musicxml": "MusicXML", ".tabproj": "Tab Solver project"}
 _BRIDGE_METHODS = ("choose_musescore", "choose_scanner", "open_dialog", "open_external", "save_dialog")
-# The only pages open_external may open: the two programs' download pages.
-_EXTERNAL_URLS = frozenset({AUDIVERIS_URL, MUSESCORE_URL})
+# The only pages open_external may open: the three programs' own pages.
+_EXTERNAL_URLS = frozenset({AUDIVERIS_URL, HOMR_URL, MUSESCORE_URL})
 
 
 def webview_available() -> bool:
@@ -128,10 +128,13 @@ class Bridge:
         return {"saved": str(path)}
 
     @_contained
-    def choose_scanner(self) -> dict | None:
-        """Choose the Audiveris program: the new view, None when cancelled, or ``{"error"}``."""
+    def choose_scanner(self, engine: str = "audiveris") -> dict | None:
+        """Choose where the scanning program ``engine`` ("homr" or "audiveris") is: the new
+        view, None when cancelled, or ``{"error"}``."""
+        if engine not in ENGINE_NAMES:  # before any dialog opens
+            raise SessionError("That scanner is not known.")
         path = self._dialog("OPEN", allow_multiple=False, file_types=_PROGRAM_TYPES)
-        return None if path is None else self._session.set_audiveris_path(str(path))
+        return None if path is None else self._session.set_scanner_path(engine, str(path))
 
     @_contained
     def choose_musescore(self) -> dict | None:
@@ -141,7 +144,7 @@ class Bridge:
 
     @_contained
     def open_external(self, url: str) -> bool:
-        """Open ``url`` in the web browser; only the Audiveris and MuseScore download pages are allowed."""
+        """Open ``url`` in the web browser; only the Audiveris, homr and MuseScore pages are allowed."""
         if url not in _EXTERNAL_URLS:
             log.warning("refused to open external URL %r", url)
             return False

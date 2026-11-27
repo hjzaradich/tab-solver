@@ -6,7 +6,7 @@ player's pins and the history of corrections (undo and redo). Every public metho
 one lock, computes the new state completely, and only then swaps it in, so a
 command that fails leaves everything as it was. What the page shows is built by
 ``view()``; the score part of it comes from ``viewmodel``. Scanned pages are read
-by Audiveris in a background thread (see "Scanning" below). Corrections to the
+by homr or Audiveris in a background thread (see "Scanning" below). Corrections to the
 music (see "Corrections") edit the session's copy of the file with
 ``tabsolver.musicxml_edit``. Changes the corrector cannot make are handed to MuseScore
 Studio and brought back (see "Editing in MuseScore"; the program itself is run by
@@ -40,8 +40,10 @@ from tabapp.musescore import MUSESCORE_URL, MuseScoreError, convert_command, fin
 from tabapp.notation import NotationLayout, build_notation, notation_layout
 from tabapp.project import PROJECT_SUFFIX, ProjectData, load_project, project_bytes
 from tabapp.resources import sample_path
-from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanResult, audiveris_command,
-                         audiveris_export_command, find_audiveris, kill_tree, progress_message, transcribe)
+from tabapp.scan import (AUDIVERIS_URL, ENGINE_CHOICES, ENGINE_NAMES, HOMR_URL, SCAN_SUFFIXES, Attempt,
+                         ScanError, ScanResult, audiveris_command, audiveris_export_command, engine_order,
+                         find_audiveris, find_homr, first_reading, homr_command, kill_tree,
+                         progress_message, transcribe, transcribe_homr)
 from tabapp.settings import Settings
 from tabapp.viewmodel import build_score_view
 
@@ -56,8 +58,19 @@ EXPORT_FORMATS = ("musicxml", "text", "project")
 _CONFIG_FIELDS = frozenset(f.name for f in dataclasses.fields(InstrumentConfig))
 
 _SCAN_IDLE = {"state": "idle", "message": "", "file": ""}
-_NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
-               "Install it, then try again. (Scanner… shows where Tab Solver looks.)")
+_NO_SCANNER = ("Scanning needs one of the free programs homr or Audiveris, and neither was found on this "
+               "computer. Install one, then try again. (Scanner… shows where Tab Solver looks.)")
+_SCANNER_MISSING = ("The scanner is set to always use {name}, which was not found on this computer. "
+                    "Install it, or choose another setting under Scanner….")
+# What the Scanner dialog says about each program, and what it calls the three settings.
+_SCANNER_ABOUT = {
+    "homr": ("Reads photos of sheet music best. homr is a Python package: install it once with the two "
+             "commands in Tab Solver's README, and Tab Solver finds it by itself."),
+    "audiveris": "Reads PDFs and clean scans. Install it once and Tab Solver finds it by itself.",
+}
+_SCANNER_LINKS = {"homr": ("About homr", HOMR_URL), "audiveris": ("Get Audiveris", AUDIVERIS_URL)}
+_ENGINE_LABELS = {"auto": "Automatic: homr for pictures, Audiveris for PDFs",
+                  "homr": "Always homr", "audiveris": "Always Audiveris"}
 _SCAN_CRASHED = "The scan stopped because of an unexpected problem."
 # Audiveris works best with staff lines about 20 pixels apart; below 16 it misreads
 # clefs, keys and pitches often enough that the player should be warned.
@@ -65,6 +78,8 @@ _SMALL_INTERLINE = 16
 _SCAN_START = "Reading the page…"
 # Put in front of the progress text while a page that bends is read a second time (see scan.transcribe).
 _SECOND_TRY = "Second try, for a curved page. "
+# The progress text when the first program failed and the other one starts (see scan.first_reading).
+_FALLBACK = "{failed} could not read this page. Trying {following}…"
 
 _MAX_UNDO = 50  # corrections kept for undo
 _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
@@ -158,16 +173,17 @@ class Session:
                  scan_command: Callable[..., list[str]] = audiveris_command,
                  scan_export_command: Callable[[Path, Path, Path, Sequence[int]], list[str]]
                  = audiveris_export_command,
+                 scan_homr_command: Callable[[Path, Path], list[str]] = homr_command,
                  musescore_convert_command: Callable[[Path, Path, Path], list[str]] = convert_command,
                  musescore_open_command: Callable[[Path, Path], list[str]] = open_command) -> None:
         """Start from ``settings`` (default: ``Settings.load()``) with an empty document.
 
         ``work_dir`` (default: a fresh temporary folder) holds the session's copies of
         opened files; ``close()`` removes it. ``scan_command(exe, src, out_dir)`` builds
-        the scanner's command line (and, called with ``curved=True, sheets=...`` as
-        ``audiveris_command`` takes them, the second reading's) and
-        ``scan_export_command(exe, book, out_dir, sheets)`` the salvage run's (tests swap
-        in a fake engine for both).
+        Audiveris' command line (and, called with ``curved=True, sheets=...`` as
+        ``audiveris_command`` takes them, the second reading's),
+        ``scan_export_command(exe, book, out_dir, sheets)`` its salvage run's and
+        ``scan_homr_command(exe, src)`` homr's (tests swap in fake programs for all three).
         ``musescore_convert_command(exe, src, dst)`` and ``musescore_open_command(exe, file)``
         build MuseScore's conversion and window command lines (tests use a fake program).
         """
@@ -196,6 +212,7 @@ class Session:
         # Scan fields: see the comment at the top of "Scanning".
         self._scan_command = scan_command
         self._scan_export_command = scan_export_command
+        self._scan_homr_command = scan_homr_command
         self._scan_state: dict = dict(_SCAN_IDLE)
         self._scan_thread: threading.Thread | None = None
         self._scan_proc: subprocess.Popen | None = None
@@ -232,11 +249,7 @@ class Session:
                 "pins": {str(nid): list(spot) for nid, spot in sorted(self._pins.items())},
                 "notices": notices,
                 "scan": dict(self._scan_state),
-                "scanner": {
-                    "path": self._settings.audiveris_path,
-                    "found": find_audiveris(self._settings.audiveris_path) is not None,
-                    "download_url": AUDIVERIS_URL,
-                },
+                "scanner": self._scanner_view(),
                 "display": {"show_notation": self._settings.show_notation},
                 "edits": {"count": len(self._undo), "can_undo": bool(self._undo),
                           "can_redo": bool(self._redo), "locked": self._ext_state != "idle",
@@ -252,6 +265,31 @@ class Session:
                 "focus_note": focus,
                 "focus_only": focus_only,
             }
+
+    def _scanner_programs(self) -> dict[str, Path | None]:
+        """Where each scanning program is on this computer now (None: not found), by id."""
+        return {"homr": find_homr(self._settings.homr_path),
+                "audiveris": find_audiveris(self._settings.audiveris_path)}
+
+    def _scanner_view(self) -> dict:
+        """The Scanner dialog: the setting, its choices, and each program with its texts."""
+        chosen = {"homr": self._settings.homr_path, "audiveris": self._settings.audiveris_path}
+        programs = []
+        for engine, exe in self._scanner_programs().items():
+            name, path, found = ENGINE_NAMES[engine], chosen[engine], exe is not None
+            label, url = _SCANNER_LINKS[engine]
+            programs.append({
+                "id": engine, "name": name, "found": found, "path": path,
+                "status": f"{name} found" if found else f"{name} not found",
+                "location": path or ("Found automatically" if found else ""),
+                "about": _SCANNER_ABOUT[engine], "link_label": label, "download_url": url,
+            })
+        return {
+            "engine": self._settings.scan_engine,
+            "choices": [{"id": choice, "label": _ENGINE_LABELS[choice]} for choice in ENGINE_CHOICES],
+            "programs": programs,
+            "found": any(p["found"] for p in programs),
+        }
 
     def scan_status(self) -> dict:
         """The scan state alone, ``{"state", "message", "file"}``, for polling; never consumes notices."""
@@ -436,8 +474,12 @@ class Session:
 
     # --- Scanning ---
     #
-    # Threading. A scan runs Audiveris (seconds to minutes) in a daemon thread, the
-    # "scan thread", started by _start_scan. Fields involved:
+    # Which program reads a page is decided by scan.engine_order from the file type, the
+    # "scan_engine" setting and the programs found; with two in the list the second is
+    # the fallback when the first fails (scan.first_reading).
+    #
+    # Threading. A scan runs homr or Audiveris (seconds to minutes) in a daemon thread,
+    # the "scan thread", started by _start_scan. Fields involved:
     #   _scan_state   {"state", "message", "file"}; written by _start_scan, by the scan
     #                 thread's progress updates and final step, and by _open_file
     #                 (error -> idle). Always replaced or edited under the lock.
@@ -445,9 +487,9 @@ class Session:
     #   _scan_proc    the running scanner, set by the scan thread (_scan_started) under
     #                 the lock as soon as the process exists, cleared under the lock when
     #                 the scan ends; read by close() to kill it. A scan may start up to
-    #                 three processes one after the other (``transcribe``: the first
-    #                 reading, a second reading of a page that bends, the salvage run);
-    #                 each replaces the last here. Between two of them it still names the
+    #                 four processes one after the other (homr; then, if it failed,
+    #                 Audiveris' ``transcribe``: the first reading, a second reading of a
+    #                 page that bends, the salvage run); each replaces the last here. Between two of them it still names the
     #                 finished one, which close() kills harmlessly; the next then finds
     #                 the session closed in _scan_started and is killed there.
     #   _scan_count   numbers the scan-<n> folders; only touched by _start_scan.
@@ -479,19 +521,30 @@ class Session:
     def _start_scan(self, path: Path, name: str) -> None:
         """Copy the page into the work dir and start reading it in the scan thread."""
         self._check_can_scan()
-        exe = find_audiveris(self._settings.audiveris_path)
-        if exe is None:
-            raise SessionError(_NO_SCANNER)
+        suffix = path.suffix.lower()
+        programs = self._scanner_programs()
+        order = engine_order(suffix, self._settings.scan_engine,
+                             [engine for engine, exe in programs.items() if exe is not None])
+        if not order:
+            choice = self._settings.scan_engine
+            raise SessionError(_NO_SCANNER if choice == "auto"
+                               else _SCANNER_MISSING.format(name=ENGINE_NAMES[choice]))
         n = self._scan_count + 1
         folder = self._work_dir / f"scan-{n}"
-        # Audiveris decides what a file is by its extension, so the copy keeps it; only a
-        # known suffix reaches the disk, never the player's file name.
-        src = folder / f"input{path.suffix.lower()}"
+        # Both programs decide what a file is by its extension, so the copy keeps it; only
+        # a known suffix reaches the disk, never the player's file name.
+        src = folder / f"input{suffix}"
         out_dir = folder / "out"
+        # WHY a second copy: homr writes its result (and a picture or two) next to its
+        # input, so its input gets a folder of its own, which is then homr's output folder.
+        homr_src = folder / "homr" / src.name
         try:
             shutil.rmtree(folder, ignore_errors=True)  # a leftover from a reused work_dir
             folder.mkdir(parents=True)
             shutil.copyfile(path, src)
+            if "homr" in order:
+                homr_src.parent.mkdir()
+                shutil.copyfile(src, homr_src)
         except OSError as e:
             shutil.rmtree(folder, ignore_errors=True)
             raise _wrapped(f"Cannot open {name}: {_reason(e)}") from e
@@ -507,24 +560,25 @@ class Session:
                     self._scan_second_try = True
                     self._scan_state = {**self._scan_state, "message": _SECOND_TRY + _SCAN_START}
 
+        def on_fallback(failed: str, following: str) -> None:
+            with self._lock:
+                if self._scan_count == n and not self._closed and self._scan_state["state"] == "running":
+                    self._scan_second_try = False  # the other program starts from its first reading
+                    message = _FALLBACK.format(failed=ENGINE_NAMES[failed], following=ENGINE_NAMES[following])
+                    self._scan_state = {**self._scan_state, "message": message}
+
         previous = (self._scan_count, self._scan_state, self._scan_thread)
         try:
-            # Built now, not in the thread, so the command reflects the moment of the request.
-            command = list(self._scan_command(exe, src, out_dir))
-            build, build_export = self._scan_command, self._scan_export_command
-
-            def export_command(book: Path, sheets: Sequence[int]) -> list[str]:
-                return list(build_export(exe, book, out_dir, sheets))
-
-            def retry_command(folder: Path, sheets: Sequence[int]) -> list[str]:
-                return list(build(exe, src, folder, curved=True, sheets=tuple(sheets)))
-
+            # Built now, not in the thread, so the commands reflect the moment of the request.
+            attempts = [
+                self._homr_attempt(programs[engine], homr_src, on_output) if engine == "homr"
+                else self._audiveris_attempt(programs[engine], src, out_dir, on_output, on_retry)
+                for engine in order]
             self._scan_count = n
             self._scan_second_try = False
             self._scan_state = {"state": "running", "message": _SCAN_START, "file": name}
             self._scan_thread = threading.Thread(
-                target=self._scan_worker,
-                args=(command, export_command, retry_command, src, out_dir, name, on_output, on_retry),
+                target=self._scan_worker, args=(attempts, src, name, on_fallback),
                 name=f"scan-{n}", daemon=True)
             self._scan_thread.start()
         except Exception as e:
@@ -535,14 +589,38 @@ class Session:
             raise _wrapped(f"The scanner could not be started: {reason}") from e
         log.info("scan started: %s", name)
 
-    def _scan_worker(self, command: list[str], export_command: Callable[[Path, Sequence[int]], list[str]],
-                     retry_command: Callable[[Path, Sequence[int]], list[str]],
-                     src: Path, out_dir: Path, name: str, on_output: Callable[[str], None],
-                     on_retry: Callable[[], None]) -> None:
-        """The scan thread: run the scanner without the lock, then load its result under it."""
+    def _audiveris_attempt(self, exe: Path, src: Path, out_dir: Path, on_output: Callable[[str], None],
+                           on_retry: Callable[[], None]) -> Attempt:
+        """Audiveris' go at ``src`` (``scan.transcribe``), with its commands built now."""
+        command = list(self._scan_command(exe, src, out_dir))
+        build, build_export = self._scan_command, self._scan_export_command
+
+        def export_command(book: Path, sheets: Sequence[int]) -> list[str]:
+            return list(build_export(exe, book, out_dir, sheets))
+
+        def retry_command(folder: Path, sheets: Sequence[int]) -> list[str]:
+            return list(build(exe, src, folder, curved=True, sheets=tuple(sheets)))
+
+        def run() -> ScanResult:
+            return transcribe(command, export_command, out_dir, retry_command=retry_command,
+                              on_output=on_output, on_start=self._scan_started, on_retry=on_retry)
+
+        return Attempt("audiveris", run)
+
+    def _homr_attempt(self, exe: Path, src: Path, on_output: Callable[[str], None]) -> Attempt:
+        """homr's go at ``src``, which lies alone in the folder homr will write to."""
+        command = list(self._scan_homr_command(exe, src))
+
+        def run() -> ScanResult:
+            return transcribe_homr(command, src.parent, on_output=on_output, on_start=self._scan_started)
+
+        return Attempt("homr", run)
+
+    def _scan_worker(self, attempts: Sequence[Attempt], src: Path, name: str,
+                     on_fallback: Callable[[str, str], None]) -> None:
+        """The scan thread: run the scanner(s) without the lock, then load the result under it."""
         try:
-            result = transcribe(command, export_command, out_dir, retry_command=retry_command,
-                                on_output=on_output, on_start=self._scan_started, on_retry=on_retry)
+            result = first_reading(attempts, on_fallback)
             files = result.files
         except Exception as e:
             with self._lock:
@@ -601,14 +679,38 @@ class Session:
         if thread is not None:
             thread.join(timeout)
 
-    def set_audiveris_path(self, path: str) -> dict:
-        """Use the Audiveris program at ``path`` (``""`` = find it automatically); saved to settings."""
+    def set_scanner_path(self, engine: str, path: str) -> dict:
+        """Use the scanning program ``engine`` ("homr" or "audiveris") at ``path``
+        (``""`` = find it automatically); saved to settings."""
         with self._lock:
+            if engine not in ENGINE_NAMES:
+                raise SessionError("That scanner is not known.")
             if not isinstance(path, str) or (path and not Path(path).is_file()):
                 raise SessionError("That file does not exist.")
-            self._settings.audiveris_path = path
+            setattr(self._settings, f"{engine}_path", path)
             self._save_settings()
-            log.info("scanner location %s", "set" if path else "cleared")
+            log.info("%s location %s", ENGINE_NAMES[engine], "set" if path else "cleared")
+            return self.view()
+
+    def set_audiveris_path(self, path: str) -> dict:
+        """Use the Audiveris program at ``path`` (``""`` = find it automatically); saved to settings."""
+        return self.set_scanner_path("audiveris", path)
+
+    def set_homr_path(self, path: str) -> dict:
+        """Use the homr program at ``path`` (``""`` = find it automatically); saved to settings."""
+        return self.set_scanner_path("homr", path)
+
+    def set_scan_engine(self, choice: object) -> dict:
+        """Choose which program reads pages: one of ``scan.ENGINE_CHOICES``; saved to settings.
+
+        A scan that is already running is not affected.
+        """
+        with self._lock:
+            if not isinstance(choice, str) or choice not in ENGINE_CHOICES:
+                raise SessionError("That scanner setting is not valid.")
+            self._settings.scan_engine = choice
+            self._save_settings()
+            log.info("scanner setting: %s", choice)
             return self.view()
 
     # --- Display ---
@@ -1252,6 +1354,9 @@ class Session:
 def _scan_notices(result: ScanResult) -> list[str]:
     """The notices a finished scan adds, in the order the player should read them."""
     notices = []
+    if result.fallback_from is not None:
+        notices.append(f"{ENGINE_NAMES[result.fallback_from]} could not read this page, "
+                       f"so {ENGINE_NAMES[result.engine]} read it instead.")
     if len(result.files) > 1:
         notices.append(f"The scan contains {len(result.files)} movements. Showing the first.")
     skipped = len(result.skipped_sheets)

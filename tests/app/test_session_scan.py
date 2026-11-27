@@ -6,15 +6,27 @@ from pathlib import Path
 
 import pytest
 
-from tabapp.scan import AUDIVERIS_URL
+from tabapp.scan import AUDIVERIS_URL, HOMR_URL
 from tabapp.session import Session, SessionError
 from tabapp.settings import Settings
 
 STUDY = Path(__file__).parents[1] / "fixtures" / "study.musicxml"
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_audiveris.py"))]
 IDLE = {"state": "idle", "message": "", "file": ""}
-NO_SCANNER = ("Scanning needs the free program Audiveris, which was not found on this computer. "
-              "Install it, then try again. (Scanner… shows where Tab Solver looks.)")
+FAKE_HOMR = [sys.executable, str(Path(__file__).with_name("fake_homr.py"))]
+NO_SCANNER = ("Scanning needs one of the free programs homr or Audiveris, and neither was found on this "
+              "computer. Install one, then try again. (Scanner… shows where Tab Solver looks.)")
+
+
+def program(view, engine):
+    """One program of the Scanner dialog, by id."""
+    return next(p for p in view["scanner"]["programs"] if p["id"] == engine)
+
+
+def audiveris(view):
+    """What the tests of Audiveris' location look at: (chosen path, found)."""
+    p = program(view, "audiveris")
+    return p["path"], p["found"]
 
 # The session copies every scan source to ".../input<suffix>", so the fake engine cannot see
 # the original name. The command is therefore built from the name the test last uploaded.
@@ -391,9 +403,16 @@ def test_scanner_view(no_install, tmp_path):
     exe.write_text("", encoding="utf-8")
     s = Session(Settings(audiveris_path=str(exe)))
     try:
-        assert s.view()["scanner"] == {"path": str(exe), "found": True, "download_url": AUDIVERIS_URL}
+        assert program(s.view(), "audiveris") == {
+            "id": "audiveris", "name": "Audiveris", "found": True, "path": str(exe),
+            "status": "Audiveris found", "location": str(exe),
+            "about": "Reads PDFs and clean scans. Install it once and Tab Solver finds it by itself.",
+            "link_label": "Get Audiveris", "download_url": AUDIVERIS_URL}
+        assert s.view()["scanner"]["found"] is True
         exe.unlink()  # found reflects the file system at call time
-        assert s.view()["scanner"] == {"path": str(exe), "found": False, "download_url": AUDIVERIS_URL}
+        p = program(s.view(), "audiveris")
+        assert (p["found"], p["status"], p["location"]) == (False, "Audiveris not found", str(exe))
+        assert s.view()["scanner"]["found"] is False
     finally:
         s.close()
 
@@ -404,7 +423,8 @@ def test_scanner_found_automatically(no_install, tmp_path, monkeypatch):
     exe.write_text("", encoding="utf-8")
     s = Session()
     try:
-        assert s.view()["scanner"] == {"path": "", "found": True, "download_url": AUDIVERIS_URL}
+        p = program(s.view(), "audiveris")
+        assert (p["path"], p["found"], p["location"]) == ("", True, "Found automatically")
     finally:
         s.close()
 
@@ -418,10 +438,10 @@ def test_set_audiveris_path(session, no_install, tmp_path):
     exe = tmp_path / "Audiveris.exe"
     exe.write_text("", encoding="utf-8")
     v = session.set_audiveris_path(str(exe))
-    assert v["scanner"] == {"path": str(exe), "found": True, "download_url": AUDIVERIS_URL}
+    assert audiveris(v) == (str(exe), True)
     assert Settings.load().audiveris_path == str(exe)
     v = session.set_audiveris_path("")
-    assert v["scanner"] == {"path": "", "found": False, "download_url": AUDIVERIS_URL}
+    assert audiveris(v) == ("", False) and program(v, "audiveris")["location"] == ""
     assert Settings.load().audiveris_path == ""
 
 
@@ -431,7 +451,7 @@ def test_bad_audiveris_path_changes_nothing(session, no_install, tmp_path):
     session.set_audiveris_path(str(exe))
     with pytest.raises(SessionError):
         session.set_audiveris_path(str(tmp_path / "nope.exe"))
-    assert session.view()["scanner"]["path"] == str(exe)
+    assert audiveris(session.view()) == (str(exe), True)
     assert Settings.load().audiveris_path == str(exe)
 
 
@@ -767,3 +787,245 @@ def test_close_during_the_second_reading_kills_it():
     s.close()
     assert time.monotonic() - start < 10
     assert proc.poll() is not None and not thread.is_alive()
+
+
+# --- Two scanning programs: homr and Audiveris ---
+
+HOMR_FAILED = "homr could not read this page, so Audiveris read it instead."
+AUDIVERIS_FAILED = "Audiveris could not read this page, so homr read it instead."
+
+
+def fake_homr(name, src):
+    """A homr command for the fake program; ``name`` picks its behaviour (see fake_homr.py)."""
+    return [*FAKE_HOMR, "--mode", Path(name).stem, "--no-title", str(src)]
+
+
+@pytest.fixture
+def both():
+    """A session with both (fake) programs; ``both.used`` lists the programs whose command was built."""
+    mode["stem"] = "page"
+    used = []
+
+    def audiveris_cmd(exe, src, out, **how):
+        used.append("audiveris")
+        return fake_scan(mode["stem"] + src.suffix, out, **how)
+
+    def homr_cmd(exe, src):
+        used.append("homr")
+        return fake_homr(mode["stem"], src)
+
+    s = Session(settings=Settings(audiveris_path=sys.executable, homr_path=sys.executable),
+                scan_command=audiveris_cmd, scan_export_command=fake_export, scan_homr_command=homr_cmd)
+    s.used = used
+    yield s
+    s.close()
+
+
+def scan_with(session, name, data=b"x"):
+    mode["stem"] = Path(name).stem
+    session.open_bytes(name, data)
+    session.wait_for_scan(30)
+    return session.view()
+
+
+def test_scanner_view_lists_both_programs_and_the_setting(both):
+    scanner = both.view()["scanner"]
+    assert scanner["engine"] == "auto" and scanner["found"] is True
+    assert scanner["choices"] == [
+        {"id": "auto", "label": "Automatic: homr for pictures, Audiveris for PDFs"},
+        {"id": "homr", "label": "Always homr"},
+        {"id": "audiveris", "label": "Always Audiveris"}]
+    assert [p["id"] for p in scanner["programs"]] == ["homr", "audiveris"]
+    homr = scanner["programs"][0]
+    assert homr == {"id": "homr", "name": "homr", "found": True, "path": sys.executable,
+                    "status": "homr found", "location": sys.executable, "about": homr["about"],
+                    "link_label": "About homr", "download_url": HOMR_URL}
+    assert homr["about"].startswith("Reads photos of sheet music best.")
+
+
+@pytest.mark.parametrize("name", ["page.jpg", "page.JPEG", "page.png", "page.tif", "page.tiff", "page.bmp"])
+def test_a_picture_is_read_by_homr(both, name):
+    v = scan_with(both, name)
+    assert v["scan"] == IDLE and v["notices"] == []
+    assert v["document"]["kind"] == "scan" and v["document"]["name"] == name
+    assert v["score"]["stats"]["notes"] == 15 and both.used == ["homr", "audiveris"]
+    suffix = Path(name).suffix.lower()
+    folder = both._work_dir / "scan-1"
+    # homr wrote next to its own copy of the page; Audiveris never ran.
+    assert (folder / "homr" / "input.musicxml").is_file() and not (folder / "out").exists()
+    assert (folder / "homr" / f"input{suffix}").read_bytes() == b"x"
+    assert both.original_path() == folder / f"input{suffix}"
+
+
+def test_a_pdf_is_read_by_audiveris(both):
+    v = scan_with(both, "page.pdf")
+    assert v["scan"] == IDLE and v["notices"] == [] and v["score"]["stats"]["notes"] == 15
+    folder = both._work_dir / "scan-1"
+    assert (folder / "out" / "page" / "page.mxl").is_file()
+    assert not list((folder / "homr").glob("*.musicxml"))
+
+
+def test_audiveris_reads_a_picture_homr_could_not(both, caplog):
+    with caplog.at_level(logging.INFO, logger="tabapp"):
+        v = scan_with(both, "nohomr.png")
+    assert v["scan"] == IDLE and v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == [HOMR_FAILED]
+    assert "homr could not read the page (The scanner did not find any music in this file.); trying Audiveris" \
+        in caplog.text
+    assert "the page was read by Audiveris" in caplog.text
+
+
+def test_homr_reads_a_pdf_audiveris_could_not(both):
+    v = scan_with(both, "fail.pdf")
+    assert v["scan"] == IDLE and v["score"]["stats"]["notes"] == 15
+    assert v["notices"] == [AUDIVERIS_FAILED]
+
+
+def test_the_notices_of_the_program_that_read_the_page_follow_the_fallback_notice(both):
+    v = scan_with(both, "nohomrlost.png")
+    assert v["notices"] == [HOMR_FAILED, LOST_5]
+
+
+def test_when_both_programs_fail_the_last_one_tried_is_reported(both):
+    v = scan_with(both, "nohomrnostaff.png")
+    assert v["scan"]["state"] == "error" and v["document"] is None
+    lines = v["scan"]["message"].split("\n")
+    assert lines[0] == "The scanner did not find any music in this file."
+    assert lines[1].startswith("It could not find staff lines")  # Audiveris' own reason
+    v = scan_with(both, "nohomrfail.pdf")
+    assert v["scan"]["state"] == "error"
+    assert "No noteheads or clefs found" in v["scan"]["message"]  # homr was tried last on a PDF
+
+
+@pytest.mark.parametrize("choice, name, used, notes", [
+    ("homr", "page.pdf", "homr", 15), ("audiveris", "page.png", "audiveris", 15)])
+def test_a_forced_program_reads_every_kind_of_file(both, choice, name, used, notes):
+    assert both.set_scan_engine(choice)["scanner"]["engine"] == choice
+    v = scan_with(both, name)
+    assert v["scan"] == IDLE and v["notices"] == [] and v["score"]["stats"]["notes"] == notes
+    assert both.used == [used]
+    assert Settings.load().scan_engine == choice
+
+
+def test_a_forced_program_has_no_fallback(both):
+    both.set_scan_engine("homr")
+    v = scan_with(both, "nohomr.png")
+    assert v["scan"]["state"] == "error" and both.used == ["homr"]
+    assert v["scan"]["message"].split("\n")[0] == "The scanner did not find any music in this file."
+
+
+@pytest.mark.parametrize("bad", ["both", "", None, 1, ["homr"]])
+def test_an_unknown_scan_engine_is_refused(both, bad):
+    with pytest.raises(SessionError, match=r"^That scanner setting is not valid\.$"):
+        both.set_scan_engine(bad)
+    assert both.view()["scanner"]["engine"] == "auto" and Settings.load().scan_engine == "auto"
+
+
+def test_only_homr_installed_reads_pdfs_too(monkeypatch):
+    monkeypatch.setattr("tabapp.session.find_audiveris", lambda configured="": None)
+    s = Session(settings=Settings(homr_path=sys.executable),
+                scan_homr_command=lambda exe, src: fake_homr("page", src))
+    try:
+        v = scan_with(s, "page.pdf")
+        assert v["scan"] == IDLE and v["notices"] == [] and v["score"]["stats"]["notes"] == 15
+    finally:
+        s.close()
+
+
+def test_a_forced_program_that_is_missing_says_so(session, monkeypatch):
+    monkeypatch.setattr("tabapp.session.find_audiveris", lambda configured="": None)
+    session.set_scan_engine("homr")
+    with pytest.raises(SessionError) as e:
+        session.open_bytes("page.png", b"x")
+    assert str(e.value) == ("The scanner is set to always use homr, which was not found on this computer. "
+                            "Install it, or choose another setting under Scanner….")
+    session.set_scan_engine("audiveris")
+    with pytest.raises(SessionError, match="always use Audiveris"):
+        session.open_bytes("page.png", b"x")
+    assert session.view()["scan"] == IDLE and not list(session._work_dir.glob("scan-*"))
+
+
+def test_set_homr_path(session, tmp_path):
+    with pytest.raises(SessionError, match=r"^That file does not exist\.$"):
+        session.set_homr_path(str(tmp_path / "nope.exe"))
+    exe = tmp_path / "homr.exe"
+    exe.write_text("", encoding="utf-8")
+    v = session.set_homr_path(str(exe))
+    assert (program(v, "homr")["path"], program(v, "homr")["found"]) == (str(exe), True)
+    assert Settings.load().homr_path == str(exe) and Settings.load().audiveris_path == ""
+    with pytest.raises(SessionError, match=r"^That scanner is not known\.$"):
+        session.set_scanner_path("musescore", str(exe))
+    v = session.set_homr_path("")
+    assert program(v, "homr")["found"] is False and Settings.load().homr_path == ""
+
+
+@pytest.mark.parametrize("line, text", [
+    ("Starting Inference.", "Finding the staves…"),
+    ("Running TrOmr inference on staff image 2", "Reading row 3…"),
+    ("Result was written to x.musicxml", "Finishing…"),
+])
+def test_homr_progress_text(line, text):
+    code = f"import time; print({line!r}, flush=True); time.sleep(30)"
+    s = Session(settings=Settings(homr_path=sys.executable, scan_engine="homr"),
+                scan_homr_command=lambda exe, src: [sys.executable, "-c", code])
+    try:
+        s.open_bytes("photo.png", b"x")
+        assert s.scan_status()["file"] == "photo.png"
+        assert wait_until(lambda: s.scan_status()["message"] == text)
+    finally:
+        s.close()
+
+
+def test_progress_text_names_the_fallback():
+    s = Session(settings=Settings(audiveris_path=sys.executable, homr_path=sys.executable),
+                scan_command=lambda exe, src, out, **how: [sys.executable, "-c", "import time; time.sleep(30)"],
+                scan_homr_command=lambda exe, src: fake_homr("nohomr", src))
+    try:
+        s.open_bytes("photo.jpg", b"x")
+        text = "homr could not read this page. Trying Audiveris…"
+        assert wait_until(lambda: s.scan_status()["message"] == text)
+        assert s.scan_status() == {"state": "running", "file": "photo.jpg", "message": text}
+    finally:
+        s.close()
+
+
+def test_the_second_try_prefix_does_not_leak_into_the_fallback():
+    """Audiveris reads a PDF twice (missed clefs), its salvage run fails too, and homr takes over."""
+    s = Session(settings=Settings(audiveris_path=sys.executable, homr_path=sys.executable),
+                scan_command=lambda exe, src, out, **how: fake_scan("preview" + src.suffix, out, **how),
+                scan_export_command=lambda exe, book, out, sheets: [sys.executable, "-c", "pass"],
+                scan_homr_command=lambda exe, src: [sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        s.open_bytes("book.pdf", b"x")
+        text = "Audiveris could not read this page. Trying homr…"
+        assert wait_until(lambda: s.scan_status()["message"] == text)
+        s._scan_output("Starting Inference.")
+        assert s.scan_status()["message"] == "Finding the staves…"
+    finally:
+        s.close()
+
+
+def test_close_during_homr_kills_it_and_starts_nothing_else(both):
+    mode["stem"] = "homrslow"
+    both.open_bytes("homrslow.png", b"x")
+    assert wait_until(lambda: both._scan_proc is not None)
+    proc = both._scan_proc
+    started = time.monotonic()
+    both.close()
+    assert time.monotonic() - started < 15 and proc.poll() is not None
+    assert not both._scan_thread.is_alive()
+    assert not both._work_dir.exists()
+
+
+def test_a_second_scan_is_refused_while_homr_runs(both):
+    mode["stem"] = "homrslow"
+    both.open_bytes("homrslow.png", b"x")
+    with pytest.raises(SessionError, match=r"^A scan is already running\.$"):
+        both.open_bytes("other.png", b"x")
+    assert not (both._work_dir / "scan-2").exists()
+
+
+def test_the_page_copy_for_homr_is_made_only_when_homr_may_run(scan, scanning):
+    scan("page.png")  # the scanning fixture has Audiveris only
+    scanning.wait_for_scan(30)
+    assert scanning.scan_status() == IDLE and not (scanning._work_dir / "scan-1" / "homr").exists()

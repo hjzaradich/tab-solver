@@ -104,12 +104,8 @@ const els = {
   fixAddBelow: byId("fix-add-below"),
   fixDelete: byId("fix-delete"),
   scannerDialog: byId("scanner-dialog"),
-  scannerDot: byId("scanner-dot"),
-  scannerFound: byId("scanner-found"),
-  scannerPath: byId("scanner-path"),
-  scannerLink: byId("scanner-link"),
-  scannerLinkLine: byId("scanner-link-line"),
-  scannerChoose: byId("scanner-choose"),
+  scannerEngine: byId("scanner-engine"),
+  scannerPrograms: byId("scanner-programs"),
   scannerDesktopOnly: byId("scanner-desktop-only"),
   scannerClose: byId("scanner-close"),
   musescoreDialog: byId("musescore-dialog"),
@@ -974,23 +970,72 @@ function closeScannerDialog(returnFocus = true) {
   if (returnFocus) els.scannerButton.focus();
 }
 
+/** The setting and one block per scanning program, all from the view (texts included). */
 function fillScannerDialog(v) {
   const scanner = v.scanner;
-  els.scannerDot.classList.toggle("is-found", scanner.found);
-  els.scannerFound.textContent = scanner.found ? "Audiveris found" : "Audiveris not found";
-  els.scannerPath.textContent = scanner.path || (scanner.found ? "Found automatically" : "");
-  els.scannerPath.hidden = !els.scannerPath.textContent;
-  els.scannerPath.classList.toggle("is-path", Boolean(scanner.path));
-  setDownloadLink(els.scannerLinkLine, els.scannerLink, scanner.download_url);
+  fillChoices(els.scannerEngine, scanner.choices.map((c) => [c.id, c.label]), scanner.engine);
   const hasBridge = bridge() !== null;
-  els.scannerChoose.hidden = !hasBridge;
+  // Rebuilt on every view: keep the keyboard focus on the same program's button.
+  const focused = document.activeElement && els.scannerPrograms.contains(document.activeElement)
+    ? document.activeElement.dataset.engine : null;
+  els.scannerPrograms.replaceChildren(...scanner.programs.map((p) => scannerProgram(p, hasBridge)));
+  if (focused) {
+    const again = els.scannerPrograms.querySelector(`button[data-engine="${CSS.escape(focused)}"]`);
+    if (again) again.focus();
+  }
   els.scannerDesktopOnly.hidden = hasBridge;
 }
 
-function chooseScanner() {
+/** One program of the Scanner dialog: found or not, where, what it is for, its link and button. */
+function scannerProgram(program, hasBridge) {
+  const block = document.createElement("section");
+  block.className = "scanner-program";
+  const status = paragraph("", "scanner-status");
+  const dot = document.createElement("span");
+  dot.className = program.found ? "dot is-found" : "dot";
+  dot.setAttribute("aria-hidden", "true");
+  const found = document.createElement("span");
+  found.textContent = program.status;
+  status.append(dot, found);
+  block.append(status);
+  if (program.location) {
+    block.append(paragraph(program.location, program.path ? "scanner-path is-path" : "scanner-path"));
+  }
+  block.append(paragraph(program.about, "help"));
+  const actions = paragraph("", "scanner-actions");
+  const url = httpsUrl(program.download_url);
+  if (url !== null) {
+    const link = document.createElement("a");
+    link.className = "link";
+    link.target = "_blank";
+    link.rel = "noopener";
+    link.href = url;
+    link.textContent = program.link_label;
+    link.addEventListener("click", openDownloadLink);
+    actions.append(link);
+  }
+  if (hasBridge) {
+    const choose = document.createElement("button");
+    choose.type = "button";
+    choose.className = "button";
+    choose.dataset.engine = program.id;
+    choose.textContent = "Choose location…";
+    choose.setAttribute("aria-label", `Choose where ${program.name} is`);
+    choose.addEventListener("click", () => chooseScanner(program.id));
+    actions.append(choose);
+  }
+  if (actions.childNodes.length) block.append(actions);
+  return block;
+}
+
+function chooseScanner(engine) {
   const api = bridge();
   if (!api) return;
-  runCommand(async () => bridgeView(await api.choose_scanner()));
+  runCommand(async () => bridgeView(await api.choose_scanner(engine)));
+}
+
+function changeScannerEngine() {
+  runCommand(() => post("/api/scan-engine", { engine: els.scannerEngine.value }));
 }
 
 /** Fill a program dialog's "Get …" link from the view: https only, else no link at all. */
@@ -1457,8 +1502,7 @@ function wire() {
 
   els.scannerButton.addEventListener("click", openScannerDialog);
   els.scannerClose.addEventListener("click", closeScannerDialog);
-  els.scannerChoose.addEventListener("click", chooseScanner);
-  els.scannerLink.addEventListener("click", openDownloadLink);
+  els.scannerEngine.addEventListener("change", changeScannerEngine);
 
   els.musescoreButton.addEventListener("click", editInMuseScore);
   els.musescoreClose.addEventListener("click", closeMuseScoreDialog);

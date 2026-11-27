@@ -344,6 +344,7 @@ def test_no_route_handler_takes_a_path_from_the_body():
     for name in set(ROUTES.values()):
         src = inspect.getsource(getattr(server_mod._Handler, name))
         assert "set_audiveris_path" not in src and "set_musescore_path" not in src, name
+        assert "set_homr_path" not in src and "set_scanner_path" not in src, name
         assert '"path"' not in src, name
 
 
@@ -482,7 +483,7 @@ def test_busy_port_raises(sess, srv):
 
 
 def test_routes_table_points_at_handler_methods():
-    assert len(ROUTES) == 18
+    assert len(ROUTES) == 19
     for (method, path), name in ROUTES.items():
         assert method in ("GET", "POST") and path.startswith("/api/")
         assert callable(getattr(server_mod._Handler, name)), name
@@ -671,3 +672,18 @@ def test_no_corrections_over_http_while_open(musescore_srv):
     assert v["edits"]["locked"] is False
     rev = v["document"]["revision"]
     assert call(srv, "POST", "/api/edit", {"op": "key", "fifths": 1, "revision": rev})["edits"]["count"] == 1
+
+
+# --- which program reads pages ---
+
+def test_scan_engine_route(sess, srv):
+    v = call(srv, "POST", "/api/scan-engine", {"engine": "audiveris"})
+    assert v["scanner"]["engine"] == "audiveris" and sess.view()["scanner"]["engine"] == "audiveris"
+    r = raw(srv, "POST", "/api/scan-engine", {"engine": "both"})
+    assert (r.status, r.json) == (400, {"error": "That scanner setting is not valid."})
+    assert raw(srv, "POST", "/api/scan-engine", {"engine": ["homr"]}).status == 400
+    assert raw(srv, "POST", "/api/scan-engine", {"path": "C:/x/homr.exe"}).status == 400
+    assert raw(srv, "POST", "/api/scan-engine", b"[1]").status == 400
+    assert raw(srv, "GET", "/api/scan-engine").status == 405
+    assert raw(srv, "POST", "/api/scan-engine", {"engine": "homr"}, token=None).status == 403
+    assert sess.view()["scanner"]["engine"] == "audiveris"

@@ -72,8 +72,9 @@ def test_empty_session_view(session, monkeypatch):
     assert v["app"] == {"version": "0.1.0"}
     assert v["pins"] == {} and v["notices"] == []
     assert v["scan"] == {"state": "idle", "message": "", "file": ""}
-    assert v["scanner"] == {"path": "", "found": False,
-                            "download_url": "https://github.com/Audiveris/audiveris/releases/latest"}
+    assert v["scanner"]["engine"] == "auto" and v["scanner"]["found"] is False
+    assert [(p["id"], p["found"], p["path"]) for p in v["scanner"]["programs"]] == [
+        ("homr", False, ""), ("audiveris", False, "")]
     assert v["display"] == {"show_notation": False}
     assert v["edits"] == {"count": 0, "can_undo": False, "can_redo": False, "locked": False, "locked_reason": None}
     assert v["focus_note"] is None and v["focus_only"] is False

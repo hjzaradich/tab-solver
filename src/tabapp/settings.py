@@ -1,8 +1,8 @@
 """Where the app keeps its files, and the small persisted user settings.
 
 ``data_dir()`` is the single answer to "where do we write?"; ``Settings`` is
-the JSON file inside it (scanner and MuseScore locations, last instrument,
-whether the sheet music is shown). Loading never raises: a damaged file is set aside.
+the JSON file inside it (scanner and MuseScore locations, which scanner reads
+pages, last instrument, whether the sheet music is shown). Loading never raises: a damaged file is set aside.
 """
 
 from __future__ import annotations
@@ -11,6 +11,8 @@ import json
 import os
 from dataclasses import dataclass, fields
 from pathlib import Path
+
+from tabapp.scan import ENGINE_CHOICES
 
 APP_NAME = "TabSolver"
 
@@ -37,6 +39,8 @@ class Settings:
     """User settings that survive between runs."""
 
     audiveris_path: str = ""  # "" means auto-detect
+    homr_path: str = ""  # "" means auto-detect
+    scan_engine: str = "auto"  # which program reads pages: one of scan.ENGINE_CHOICES
     musescore_path: str = ""  # "" means auto-detect
     instrument: dict | None = None  # last InstrumentConfig.to_dict()
     show_notation: bool = False  # draw the sheet music above the tab
@@ -61,8 +65,10 @@ class Settings:
         values = {}
         for f in fields(cls):
             value = data.get(f.name, getattr(defaults, f.name))
-            if f.name in ("audiveris_path", "musescore_path"):
+            if f.name in ("audiveris_path", "homr_path", "musescore_path"):
                 ok = isinstance(value, str)
+            elif f.name == "scan_engine":
+                ok = isinstance(value, str) and value in ENGINE_CHOICES
             elif f.name == "show_notation":
                 ok = isinstance(value, bool)
             else:

@@ -1202,6 +1202,23 @@ body.is-busy .fix-button[aria-disabled="true"] { transition: opacity 0.12s ease 
   font-size: 13px;
 }
 
+/* One block per scanning program in the Scanner dialog, divided by a hairline. */
+#scanner-programs { display: grid; gap: 14px; }
+
+.scanner-program {
+  display: grid;
+  gap: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+}
+
+.scanner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
 .scanner-path.is-path {
   padding: 6px 8px;
   background: var(--panel);

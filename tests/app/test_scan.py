@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from tabapp.scan import (AUDIVERIS_URL, SCAN_SUFFIXES, ScanError, ScanReport, ScanResult, audiveris_command,
-                         audiveris_export_command, find_audiveris, kill_tree, progress_message,
-                         read_scan_output, run_scan, transcribe)
+from tabapp.scan import (AUDIVERIS_URL, ENGINE_CHOICES, ENGINE_NAMES, HOMR_URL, SCAN_SUFFIXES, Attempt,
+                         NoMusicError, ScanError, ScanReport, ScanResult, audiveris_command,
+                         audiveris_export_command, engine_order, find_audiveris, find_homr, first_reading,
+                         homr_command, kill_tree, progress_message, read_scan_output, run_scan, transcribe,
+                         transcribe_homr)
 
 FAKE = [sys.executable, str(Path(__file__).with_name("fake_audiveris.py"))]
 
@@ -627,3 +629,219 @@ def test_a_second_reading_that_takes_too_long_keeps_the_first(tmp_path):
     sleeper = lambda folder, sheets: python("import time; time.sleep(30)")  # noqa: E731
     result = transcribe(cmd(src, out), no_export, out, retry_command=sleeper, timeout=3)
     assert result.files == [out / "curved" / "curved.mxl"] and result.report.clefless_staves == 2
+
+
+# --- homr: the second scanning program ---
+
+FAKE_HOMR = [sys.executable, str(Path(__file__).with_name("fake_homr.py"))]
+EMPTY_REPORT = ScanReport(sheets=None, invalid_sheets=(), interline=None, clefless_staves=0)
+
+
+@pytest.fixture
+def no_homr(tmp_path, no_install, monkeypatch):
+    """No homr anywhere: every place find_homr looks is an empty folder."""
+    home = tmp_path / "env" / "USERPROFILE"
+    home.mkdir()
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("HOMR_EXE", raising=False)
+
+
+def make_homr(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    exe = folder / "homr.exe"
+    exe.write_text("", encoding="utf-8")
+    return exe
+
+
+def page_for_homr(folder, name="input.png"):
+    """A page lying alone in ``folder``, as the session prepares it for homr."""
+    folder.mkdir(parents=True, exist_ok=True)
+    page = folder / name
+    page.write_bytes(b"x")
+    return page
+
+
+def fake_homr(mode, page):
+    return [*FAKE_HOMR, "--mode", mode, "--no-title", str(page)]
+
+
+def test_engine_constants():
+    assert ENGINE_NAMES == {"homr": "homr", "audiveris": "Audiveris"}
+    assert ENGINE_CHOICES == ("auto", "homr", "audiveris")
+    assert HOMR_URL == "https://github.com/liebharc/homr"
+
+
+def test_homr_command_shape():
+    assert homr_command(Path("C:/p/homr.exe"), Path("C:/work/homr/input.jpg")) == [
+        str(Path("C:/p/homr.exe")), "--no-title", str(Path("C:/work/homr/input.jpg"))]
+
+
+def test_find_homr_none(no_homr):
+    assert find_homr() is None and find_homr("") is None
+    assert find_homr("C:/nowhere/homr.exe") is None
+
+
+def test_find_homr_order(tmp_path, no_homr, monkeypatch):
+    on_path = make_homr(tmp_path / "bin")
+    monkeypatch.setenv("PATH", str(tmp_path / "bin"))
+    if sys.platform != "win32":
+        on_path.chmod(0o755)
+        on_path.rename(on_path.with_suffix(""))
+        on_path = on_path.with_suffix("")
+    assert find_homr() == on_path
+    uv = make_homr(tmp_path / "env" / "USERPROFILE" / ".local" / "bin")
+    assert find_homr() == uv
+    local = make_homr(tmp_path / "env" / "LOCALAPPDATA" / "Programs" / "homr" / "Scripts")
+    assert find_homr() == local
+    env = make_homr(tmp_path / "custom")
+    monkeypatch.setenv("HOMR_EXE", str(env))
+    assert find_homr() == env
+    chosen = make_homr(tmp_path / "chosen")
+    assert find_homr(str(chosen)) == chosen
+    chosen.unlink()  # a chosen file that is gone falls through to the next place
+    assert find_homr(str(chosen)) == env
+
+
+def test_find_homr_does_not_take_a_folder_for_the_program(tmp_path, no_homr):
+    (tmp_path / "env" / "LOCALAPPDATA" / "Programs" / "homr" / "Scripts" / "homr.exe").mkdir(parents=True)
+    assert find_homr() is None
+
+
+@pytest.mark.parametrize("suffix", [".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".JPG"])
+def test_pictures_go_to_homr_first(suffix):
+    assert engine_order(suffix, "auto", ["audiveris", "homr"]) == ["homr", "audiveris"]
+
+
+@pytest.mark.parametrize("suffix", [".pdf", ".PDF"])
+def test_pdfs_go_to_audiveris_first(suffix):
+    assert engine_order(suffix, "auto", ["homr", "audiveris"]) == ["audiveris", "homr"]
+
+
+@pytest.mark.parametrize("suffix", SCAN_SUFFIXES)
+def test_engine_order_leaves_out_missing_programs(suffix):
+    assert engine_order(suffix, "auto", ["audiveris"]) == ["audiveris"]
+    assert engine_order(suffix, "auto", ["homr"]) == ["homr"]
+    assert engine_order(suffix, "auto", []) == []
+
+
+@pytest.mark.parametrize("suffix", SCAN_SUFFIXES)
+@pytest.mark.parametrize("choice", ["homr", "audiveris"])
+def test_a_chosen_program_is_the_only_one_tried(suffix, choice):
+    other = "audiveris" if choice == "homr" else "homr"
+    assert engine_order(suffix, choice, ["homr", "audiveris"]) == [choice]
+    assert engine_order(suffix, choice, [other]) == []
+
+
+@pytest.mark.parametrize("line, text", [
+    ("Starting Inference.", "Finding the staves…"),
+    ("Running TrOmr inference on staff image 0", "Reading row 1…"),
+    ("Running TrOmr inference on staff image 11", "Reading row 12…"),
+    (r"Result was written to C:\x\homr\input.musicxml", "Finishing…"),
+])
+def test_progress_message_for_homr(line, text):
+    assert progress_message(line) == text
+
+
+@pytest.mark.parametrize("line", [
+    "Found 3 staffs", "Dewarping staff 0", "Inference Time Tromr: 6.72", "Segnet Inference time: 8.18; batch_size 8",
+    "[INFO] 2026-11-27 00:54:15,762 [RapidOCR] base.py:23: Using engine_name: onnxruntime",
+    "An error occurred while processing input.png: No noteheads or clefs found",
+    "x Running TrOmr inference on staff image 0", "Processing Starting Inference.",
+])
+def test_progress_message_ignores_other_homr_lines(line):
+    assert progress_message(line) is None
+
+
+def test_transcribe_homr_reads_the_file_written_next_to_the_page(tmp_path):
+    page = page_for_homr(tmp_path / "homr", "input.jpg")
+    seen, procs = [], []
+    result = transcribe_homr(fake_homr("page", page), page.parent, on_output=seen.append,
+                             on_start=procs.append)
+    assert result == ScanResult([page.parent / "input.musicxml"], EMPTY_REPORT, (), engine="homr")
+    assert result.fallback_from is None and result.files[0].read_bytes().startswith(b"<?xml")
+    assert seen[0] == "fake homr: start" and seen[-1] == "fake homr: done" and len(procs) == 1
+    # The picture homr leaves beside its result is not taken for music.
+    assert (page.parent / "input_teaser.png").is_file()
+
+
+def test_transcribe_homr_without_music(tmp_path):
+    page = page_for_homr(tmp_path / "homr")
+    with pytest.raises(NoMusicError) as e:
+        transcribe_homr(fake_homr("nohomr", page), page.parent)
+    lines = str(e.value).split("\n")
+    assert lines[0] == "The scanner did not find any music in this file."
+    assert lines[-2].endswith("No noteheads or clefs found") and lines[-1] == "fake homr: done"
+    assert "Found 0 noteheads" in e.value.output
+
+
+def test_transcribe_homr_timeout(tmp_path):
+    page = page_for_homr(tmp_path / "homr")
+    started = time.monotonic()
+    with pytest.raises(ScanError, match="took too long"):
+        transcribe_homr(fake_homr("homrslow", page), page.parent, timeout=1)
+    assert time.monotonic() - started < 20
+
+
+def result_of(name):
+    return ScanResult([Path(name)], EMPTY_REPORT, ())
+
+
+def test_first_reading_returns_the_first_success():
+    calls = []
+
+    def second():
+        calls.append("audiveris")
+        return result_of("b.mxl")
+
+    fallbacks = []
+    result = first_reading([Attempt("homr", lambda: result_of("a.musicxml")), Attempt("audiveris", second)],
+                           lambda *names: fallbacks.append(names))
+    assert result.files == [Path("a.musicxml")] and result.engine == "homr" and result.fallback_from is None
+    assert calls == [] and fallbacks == []
+
+
+def test_first_reading_falls_back_and_says_from_what(caplog):
+    def fail():
+        raise NoMusicError("The scanner did not find any music in this file.\nsome log line", ["x"])
+
+    fallbacks = []
+    with caplog.at_level("INFO", logger="tabapp"):
+        result = first_reading([Attempt("homr", fail), Attempt("audiveris", lambda: result_of("b.mxl"))],
+                               lambda *names: fallbacks.append(names))
+    assert result.files == [Path("b.mxl")] and result.engine == "audiveris" and result.fallback_from == "homr"
+    assert fallbacks == [("homr", "audiveris")]
+    assert "homr could not read the page (The scanner did not find any music in this file.); trying Audiveris" \
+        in caplog.text
+    assert "some log line" not in caplog.text and "the page was read by Audiveris" in caplog.text
+
+
+def test_first_reading_raises_the_last_error():
+    def fail(message):
+        def run():
+            raise ScanError(message, [message])
+        return run
+
+    with pytest.raises(ScanError, match="^second$") as e:
+        first_reading([Attempt("audiveris", fail("first")), Attempt("homr", fail("second"))])
+    assert e.value.output == ["second"]
+    with pytest.raises(ScanError, match="^only$"):
+        first_reading([Attempt("homr", fail("only"))], lambda *names: pytest.fail("no fallback to call"))
+
+
+def test_first_reading_only_catches_scan_errors():
+    def boom():
+        raise RuntimeError("a bug")
+
+    with pytest.raises(RuntimeError):
+        first_reading([Attempt("homr", boom), Attempt("audiveris", lambda: pytest.fail("must not run"))])
+
+
+def test_first_reading_needs_an_attempt():
+    with pytest.raises(ValueError):
+        first_reading([])
+
+
+def test_first_reading_keeps_the_report_of_the_program_that_read_the_page():
+    report = ScanReport(sheets=2, invalid_sheets=(2,), interline=11, clefless_staves=1, lost_measures=(5,))
+    result = first_reading([Attempt("audiveris", lambda: ScanResult([Path("a.mxl")], report, (2,)))])
+    assert (result.report, result.skipped_sheets, result.engine) == (report, (2,), "audiveris")
