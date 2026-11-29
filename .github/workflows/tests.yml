@@ -1,0 +1,32 @@
+# Runs the test suite on every push to main and on every pull request.
+# The tests need no network, no scanner, no MuseScore, no pywebview and no display
+# (see docs/DEVELOPMENT.md), so pytest is the only thing to install.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    # The app is Windows-only (process handling, install folders), and so are its tests.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Python the project supports, and the one it is developed on.
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install pytest
+        run: python -m pip install pytest
+      - name: Run the tests
+        run: python -m pytest

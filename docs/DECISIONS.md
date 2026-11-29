@@ -11,6 +11,9 @@ History: the solver was planned on 2026-11-21 and the app on 2026-11-25; both we
 [app design](superpowers/specs/2026-11-25-desktop-app-design.md). Where they disagree with
 the code, the code and the `docs/` folder are right.
 
+"The owner" in this log is the person the app was built for and who made its product
+choices; the log was written while building, as a record for whoever maintains the code.
+
 ## The owner's choices (2026-11-25)
 
 | # | Date | Choice | Reason | Cost to reverse |
@@ -276,6 +279,15 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
 - Weights are first guesses, not tuned on real music.
 - `shapes_for` is about 60 % of solve time; the next optimisation is caching its
   pitch-level enumeration.
+
+## Making the project public (2026-11-28)
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| P1 | 2026-11-28 | The owner's choice: the code is under the MIT licence (`LICENSE`, `license` in `pyproject.toml`). | To share it freely. homr, Audiveris and MuseScore Studio have copyleft licences, but Tab Solver only starts them as separate programs the user installs and contains none of their code, so their terms do not reach it (the maintainer's reading, not legal advice). The only runtime dependency, pywebview, is BSD-licensed. | High once others have copies: a licence already granted cannot be taken back. |
+| P2 | 2026-11-28 | The third-party notices of the built app are generated at build time into `dist\TabSolver\THIRD-PARTY-NOTICES.txt` (`packaging/third_party_notices.py`), not kept in the repository. | The repository contains no code by others; the built app does (Python, pywebview, pythonnet and seven more packages), and their licences ask for their notice in every copy. Generating from PyInstaller's own lists keeps the notices true to each build. | Low. |
+| P3 | 2026-11-28 | GitHub runs the tests on Windows with Python 3.10 and 3.12 (`.github/workflows/tests.yml`), installing only pytest. | 3.10 is the oldest version the project claims (`requires-python`), and it is developed on 3.12; the suite needs nothing else. | Low. |
+| P4 | 2026-11-28 | The build history stays as it is: this log, the to-do list and `docs/superpowers/` (the original plans). | A scan of every commit found no secret, no personal path and no third-party material; the documents explain why the code is the way it is. | Low to remove from the tip; the history would need rewriting. |
 
 ## Deliberately left out of v1
 

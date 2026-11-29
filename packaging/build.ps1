@@ -66,6 +66,15 @@ Invoke-Native "PyInstaller" {
 }
 if (-not (Test-Path $exe)) { throw "the build did not produce $exe" }
 
+# The licences travel with the app: Tab Solver's own, and the notices of everything inside
+# this build (generated from PyInstaller's lists, so they always match the build).
+Copy-Item (Join-Path $repo "LICENSE") (Join-Path $app "LICENSE.txt")
+$notices = Join-Path $app "THIRD-PARTY-NOTICES.txt"
+Invoke-Native "third-party notices" {
+    python (Join-Path $repo "packaging\third_party_notices.py") (Join-Path $work "TabSolver") $notices
+}
+if (-not (Test-Path $notices)) { throw "the build did not produce $notices" }
+
 # The second run passes a file argument too, to prove "Open with" arguments still parse.
 $sample = Join-Path $repo "src\tabapp\samples\study.musicxml"
 $head = Invoke-SelfTest "--selftest" 120 @($sample)

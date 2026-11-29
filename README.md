@@ -9,12 +9,20 @@ file.
 
 It runs on Windows, on your own computer only. Nothing is sent over the internet.
 
+![Tab Solver with its sample piece: the sheet music above the tab, the instrument on the left, the problems it found on the right](docs/screenshot.png)
+
+This is a personal project, shared as it is under the [MIT licence](#licence). It works for
+its author; no support is promised. What has and has not been checked is listed under
+[What has been checked](#what-has-been-checked) and [Known limitations](#known-limitations).
+
 ## Starting it
 
 **The built app.** Copy the whole `TabSolver` folder (from `dist\TabSolver\` after a build;
 how to build it is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)) anywhere you like and
 double-click `TabSolver.exe`. There is no installer. Keep the
-folder together: the exe needs the files next to it.
+folder together: the exe needs the files next to it. The folder also holds `LICENSE.txt`
+and `THIRD-PARTY-NOTICES.txt` (the licences of the software inside the app); pass them on
+with it.
 
 The window needs Microsoft Edge WebView2, which Windows 11 already has. If the window cannot
 open, Tab Solver opens in your web browser instead (see
@@ -403,4 +411,10 @@ curved. Expect rough edges there, and see
 
 ## Licence
 
-To be decided.
+Tab Solver is under the [MIT licence](LICENSE): you may use, change and pass it on, also
+commercially, as long as the copyright notice stays with it. It comes without any warranty.
+
+The built app contains Python, pywebview and a few other packages by others, each under
+its own licence; the build writes them all into `THIRD-PARTY-NOTICES.txt` next to
+`TabSolver.exe`. The programs Tab Solver can start but does not contain (homr, Audiveris,
+MuseScore Studio) have their own licences; you install them yourself.

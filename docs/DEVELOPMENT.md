@@ -61,7 +61,11 @@ python -m pytest -m realhomr -v
 python -m pytest -m realmusescore -v
 ```
 
-The last three run the opt-in tests. `tests/app/test_scan_real.py` scans
+On GitHub the whole suite runs on every push to `main` and on every pull request
+(`.github/workflows/tests.yml`: Windows, Python 3.10 and 3.12, with nothing installed but
+pytest).
+
+The last three commands above run the opt-in tests. `tests/app/test_scan_real.py` scans
 `tests/fixtures/scan_page.png` with the real Audiveris (about 15 s; skipped when Audiveris is
 not installed) and `tests/app/test_homr_real.py` with the real homr (about 10 s; skipped when
 homr is not installed). `tests/app/test_musescore_real.py` converts the study to `.mscz` and back with
@@ -124,12 +128,17 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1
 2. deletes only `dist\TabSolver\` and runs PyInstaller with `packaging/TabSolver.spec`,
    using a work folder in `%LOCALAPPDATA%\TabSolver-build\work` (outside OneDrive, which
    locks and syncs build files);
-3. runs `TabSolver.exe --selftest OUT <sample>` (limit 120 s) and requires `ok`, `frozen`
+3. copies `LICENSE` to `dist\TabSolver\LICENSE.txt` and writes
+   `dist\TabSolver\THIRD-PARTY-NOTICES.txt` with `packaging/third_party_notices.py`: Python
+   and every installed package PyInstaller put into this build (read from its `PYZ-00.toc`
+   and `COLLECT-00.toc`), each with its licence text. WHY at build time: those licences ask
+   that their notice travels with every copy, and the list changes with the dependencies;
+4. runs `TabSolver.exe --selftest OUT <sample>` (limit 120 s) and requires `ok`, `frozen`
    and `webview` all true; then `--window-selftest OUT` (limit 180 s) and requires `ok`.
    A self-test that hangs is killed with `taskkill`.
 
 Output: `dist\TabSolver\TabSolver.exe` (about 4.5 MB) plus its support folder (about 23 MB in
-total). Ship the whole `dist\TabSolver` folder. The exe is one-folder and windowed (no
+total). Ship the whole `dist\TabSolver` folder, licence files included. The exe is one-folder and windowed (no
 console), without UPX. Version info comes from `tabapp.__version__`; the icon is
 `packaging/icon.ico` (regenerate with `python packaging/make_icon.py`).
 

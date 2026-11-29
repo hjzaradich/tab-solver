@@ -88,7 +88,8 @@ Tab Solver is two Python packages and one web page:
 
 | File | Responsibility |
 | --- | --- |
-| `packaging/build.ps1` | Builds `dist\TabSolver\TabSolver.exe` and runs both self-tests on it. |
+| `packaging/build.ps1` | Builds `dist\TabSolver\TabSolver.exe`, puts the licence and the third-party notices next to it, and runs both self-tests on it. |
+| `packaging/third_party_notices.py` | Writes `THIRD-PARTY-NOTICES.txt` for a build: Python and every package inside it, with licence texts (standard library only). |
 | `packaging/TabSolver.spec` | PyInstaller spec: one-folder, windowed, bundles `web/` and `samples/`, version info, icon. |
 | `packaging/launcher.py` | Entry of the exe; logs a start-up crash (or writes `TabSolver-crash.txt`). |
 | `packaging/make_icon.py` | Regenerates `packaging/icon.ico` (standard library only). |
