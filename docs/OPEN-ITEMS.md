@@ -13,9 +13,8 @@ why it matters. Remove a line when it is done.
 
 ## Public repository
 
-- **The GitHub test workflow has never run** — `.github/workflows/tests.yml` was written on 2026-11-28 before the repository had a remote. Its first run will show whether the suite passes on a GitHub Windows machine (the timing-dependent scan tests are the likeliest to fail there) and on Python 3.10, which was never tried: only 3.12 is installed on the development computer. If 3.10 fails, fix it or raise `requires-python`.
 - **No download for people who do not build** — there is no GitHub Release; the README tells readers to build `dist\TabSolver` themselves. A release needs the zip of that folder (licence files are already in it) and a note about the unsigned `.exe`.
-- **No badge, no contribution notes** — a "tests" badge in the README needs the repository's address; `CONTRIBUTING` and issue templates are not written.
+- **No contribution notes** — `CONTRIBUTING` and issue templates are not written.
 - **The screenshot is made by hand** — `docs/screenshot.png` (the sample piece, sheet music on, 1280 × 860, dark) was taken on 2026-11-28 with headless Edge from the app in browser mode; retake it when the page changes visibly.
 
 ## Solver (`src/tabsolver/`)

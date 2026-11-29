@@ -1,5 +1,7 @@
 # Tab Solver
 
+[![Tests](https://github.com/hjzaradich/tab-solver/actions/workflows/tests.yml/badge.svg)](https://github.com/hjzaradich/tab-solver/actions/workflows/tests.yml)
+
 Tab Solver turns sheet music into tab for guitar, bass and other fretted instruments. Open
 a MusicXML file (or a scanned PDF or photo of a page) and it chooses a playable string and
 fret for every note, the way a player would: few hand jumps, comfortable stretches, held
@@ -367,7 +369,7 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1589 passed, 3 opt-in tests deselected (2026-11-27, after homr and the bar check; about 3 minutes on a busy machine) |
+| Automated tests (`python -m pytest`) | 1594 passed, 3 opt-in tests deselected (2026-11-28; about 2 to 3 minutes). On GitHub the suite passed on Windows with Python 3.10 and 3.12 on its first run (2026-11-28) |
 | Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
 | **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner. After the review fixes: the banner appears at once, corrections are disabled with the reason (ArrowUp does nothing) while MuseScore has the piece and after a load until **Done**; **Done without loading** gives "Changes saved in MuseScore were not loaded." |
 | Real scan with Audiveris 5.11.0 (`python -m pytest -m realscan`) | Passed on one synthetic printed staff (8 notes read correctly; about 26 s) |
