@@ -10,6 +10,7 @@ why it matters. Remove a line when it is done.
 2. **Few real printed pages tried** — besides the synthetic page (`tests/fixtures/scan_page.png`), one phone photo was scanned on 2026-11-25: it opens (after the salvage and no-movement fixes). Since the curved-page second reading (2026-11-26) all 16 of its bars and its clef are read (102 notes, about 60 s); its key signature is still read as 1 sharp instead of 3 and a few rhythms are wrong, because the photo is small (staff lines 11 pixels apart). With homr (2026-11-27) the same photo gives 109 of its 110 notes in the right place and the right key in 37 s. That is the only real page homr was tried on: scan a few real PDFs, flatbed scans and photos with both programs; time a full page.
 3. **"Edit in MuseScore" not clicked through by a person** — `Session.start_external_edit` / `load_external_edit` — on 2026-11-26 the real MuseScore window was opened from the page and a save was simulated by converting over the hand-off file from a terminal; nobody has yet edited in MuseScore's window and pressed Ctrl+S there. Do that once (also with a first-run MuseScore showing its welcome dialogs).
 4. **Weights are tuned on a small reference set** — `Weights` in `src/tabsolver/cost.py` — tab quality on real pieces depends on them; they are tuned on `tests/reference` (8 pieces, 187 notes), not on many players: add pieces you know (see [SOLVER.md](SOLVER.md#8-tuning-weights)).
+5. **The exported tab staff has never been opened in the real MuseScore** — `test_real_musescore_keeps_the_tab_staff` in `tests/app/test_musescore_real.py` is written and skips where MuseScore is missing (it was missing on the computer it was written on). Install MuseScore Studio 4, run `python -m pytest -m realmusescore -v`, then open an exported `.tab.musicxml` once and look for a tab staff under the notes with the fret numbers Tab Solver shows. If the test fails, report MuseScore's output for the first differing note; do not loosen the test.
 
 ## Public repository
 
@@ -30,6 +31,12 @@ why it matters. Remove a line when it is done.
 ## MusicXML (`src/tabsolver/musicxml.py`)
 
 - **Cue notes are read as ordinary notes** — `_walk` ignores `<cue/>` — they get tab and count as notes. Decide whether to skip them.
+- **Guitar Pro's and TuxGuitar's reading of the export is not checked** — `write_tab` — the shape was chosen from what MuseScore writes and reads, not from trying these programs.
+- **A tab staff above the notation, or one that is not a plain copy, is not folded** — `_fold_tab_staves` leaves such a part as it was, so its notes show twice (decision T1).
+- **A file's own tab is read but not offered as pins** — `read_tab` returns the strings and frets of a file, but nothing turns them into pins for the player.
+- **A part with more than four voices gets more than four voices on its tab staff** — `write_tab` — MuseScore may not accept that many on one staff.
+- **A part with no pitched notes exports with a rest-only tab staff** — `write_tab` — the fold does not take it back in when the file is read again.
+- **`musicxml.py` has two jobs and about 1,140 lines** — reading and folding, and writing the tab staff. A split into a third XML module needs the rule "only `musicxml.py` and `musicxml_edit.py` touch XML" in `CLAUDE.md` changed first.
 - **Comments, DOCTYPE and processing instructions are dropped on write** — `write_tab`, `to_plain_xml` — ElementTree loses them; notation programs do not need them, but the output is not a byte-for-byte copy plus tab.
 
 ## Session and settings (`src/tabapp/`)
@@ -92,7 +99,7 @@ why it matters. Remove a line when it is done.
 - **Ties are short arcs** — a tie is drawn as an arc out of one head and into the next, not as one curve between them (they may be far apart or on different lines).
 - **Tuplets are drawn with their written value but no bracket or number.**
 - **Printed accidentals are trusted for the whole part** as soon as one `<accidental>` element exists (decision N11); deciding per measure would handle files that mark only courtesy accidentals.
-- **The sheet music is not printed or exported** — the text export and MusicXML export are unchanged; there is no picture or PDF of the page.
+- **The sheet music is not printed or exported** — there is no picture or PDF of the page. Printing can now go through MuseScore's converter (the MusicXML export carries a tab staff), but nothing in the app does it yet.
 - **Glyph positions are tuned for Segoe UI Symbol** — on a machine without it (not Windows) the clef falls back to a letter and the other music fonts in the list may sit a little off.
 
 ## Corrections (`src/tabsolver/musicxml_edit.py`, `src/tabapp/corrections.py`)
