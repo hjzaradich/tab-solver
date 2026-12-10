@@ -452,6 +452,22 @@ from the command line, and opens its window on a file.
    change the default in `Weights`, run `python -m pytest`, fix the expectations that moved
    on purpose, and record the change in [DECISIONS.md](DECISIONS.md).
 
+### …check tab quality
+
+The pieces in `tests/reference` come with a tab known to be good. See how many notes the
+solver puts on the same string and fret, and then try another weight:
+
+```
+python -m tabsolver.compare tests/reference/guitar
+python -m tabsolver.compare tests/reference/guitar --weight shift_count=1.5
+```
+
+Each line is one piece; the notes that differ are listed under it. `tests/test_reference_tabs.py`
+pins the numbers, so change `EXPECTED` there when a change makes them better, and say why in
+the commit.
+
+To add a piece, follow `tests/reference/README.md`.
+
 ### …change the wording of a message the player sees
 
 | Message | Where |
