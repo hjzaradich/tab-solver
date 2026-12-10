@@ -252,9 +252,9 @@ bars are named but not marked (a note missing at the very end of that voice woul
 same, so glance at them too). The check cannot see a wrong pitch or a note missing from
 inside a chord, and it leaves alone pickup bars and bars split in two by a repeat sign.
 
-Scanners make mistakes. Tab Solver does not edit notes: export **MusicXML**, fix the notes in
-a notation program such as MuseScore, and open the fixed file. Clean, straight, printed
-pages scan best; handwriting does not work.
+Scanners make mistakes. Wrong pitches, the key and the clef are fixed in Tab Solver (see
+[Fixing scanner mistakes](#fixing-scanner-mistakes)); rhythm and bar lines through
+**Edit in MuseScore…**. Clean, straight, printed pages scan best; handwriting does not work.
 
 A phone photo works only when the page is flat, straight-on and fills the picture; a
 flatbed or phone scanning app at 300 dpi is much better. After a scan Tab Solver says when
