@@ -79,8 +79,8 @@ All weights live in `Weights` in `src/tabsolver/cost.py`.
 | `span` | 1.0 | times the fraction of the full-hand span the shape uses |
 | `barre` | 1.0 | flat cost of a barre |
 | `height` | 0.1 | per fret of hand position |
-| `shift_count` | 3.0 | flat cost of any change of hand position |
-| `shift_dist` | 0.5 | per fret the position moves |
+| `shift_count` | 1.0 | flat cost of any change of hand position |
+| `shift_dist` | 0.25 | per fret the position moves |
 | `close_call_margin` | 0.5 | flag a note when its runner-up spot costs at most this much more |
 | `rest_reset` | 1.0 | quarter notes of silence (with nothing ringing) that free the hand; `math.inf` switches the rule off |
 
@@ -203,7 +203,7 @@ of pitches and the pins, not on note ids).
 | A pinned note's alternatives list holds only its pin. | To choose another spot, unpin first. |
 | A chord that cannot be fingered leaves its whole moment unplaced. | Two notes on one string, or a stretch too wide: none of that moment's new notes get tab (an out-of-range note is the exception: only it is left out). |
 | A rest frees the hand all at once. | Silence of `rest_reset` (1) quarter note or more, with nothing ringing, makes the next move free; a shorter rest changes nothing, and a longer one costs no more than a one-beat rest. |
-| Weights are first guesses, not tuned. | See below. |
+| Weights are tuned on a small reference set, not on many players. | See below. |
 | Extreme weights: `barre=inf` makes `total_cost` NaN; `shift_count=inf` with no shift-free path flags `too_wide`. | Old behaviour kept on purpose; misleading reason. |
 
 ## 8. Tuning weights
@@ -230,6 +230,11 @@ for n in score.notes:
               f"{a.string}/{a.fret} -> {b.string}/{b.fret}")
 print(base.total_cost, trial.total_cost)
 ```
+
+The weights are tuned against the pieces in `tests/reference`, which come with a tab known to
+be good: `python -m tabsolver.compare tests/reference/guitar` says how many notes the solver
+puts where the file has them (187 of 187 today), and `--weight NAME=VALUE` tries another
+number. The set is small (8 pieces), so add pieces you know before trusting a new default.
 
 To change a default, edit `Weights` and run `python -m pytest`. Tests that depend on the
 numbers: `tests/test_cost.py` (exact shape costs), `tests/test_alternatives.py` (close-call

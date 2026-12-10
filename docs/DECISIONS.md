@@ -271,6 +271,7 @@ the solver on a reference set of eight pieces with known-good tab
 | # | Date | Decision | Reason | Cost to reverse |
 | --- | --- | --- | --- | --- |
 | Q1 | 2026-12-10 | A rest of a quarter note or more, with nothing still ringing, frees the hand: the search starts a new segment there (`Weights.rest_reset = 1.0`; `math.inf` switches it off). `Moment.rest_before` carries the silence. | Finding F2: a phrase in fifth position, two bars of silence, then F E D C put the F on string 2 fret 6 instead of string 1 fret 1, because a shift cost the same after a long rest as with no time at all. The reference piece `after_rest.musicxml` went from 7 of 8 notes right to 8 of 8; no other piece's tab changed. | Low: one block in `_solve_segments` and one weight. |
+| Q2 | 2026-12-10 | `Weights.shift_count` 3.0 → 1.0 and `shift_dist` 0.5 → 0.25: moving the hand costs 1.0 plus 0.25 per fret. | Finding F1: in bar 4 of Romanza the old numbers (3.0 + 0.5 per fret) made two easy shifts along one string look worse than three fretted notes high on the neck (G on string 3 fret 12, B on string 2 fret 12), so the open accompaniment notes were pushed to string 5 fret 10 and string 4 fret 9. With the rest rule in, the reference set went from 183 of 187 notes right to 187 of 187 (182 before the rest rule). Seven pairs of shift_count/shift_dist reach 187 of 187, each checked with `python -m tabsolver.compare tests/reference/guitar --weight shift_count=… --weight shift_dist=…`: 1.5/0.1, 1.0/0.25, 1.0/0.1, 0.75/0.25, 0.75/0.1, 0.5/0.25, 0.5/0.1. The set cannot choose between them. 1.0/0.25 was picked because its tab was also read by eye on seven runs and scales: it stays in position where 0.5/0.1 hops along one string (frets 2-5-9-14), and it fixes the B flat scale and the lick that 3.0/0.5 gets oddly high on the neck. The sample piece's tab and total cost do not change. | Low: two numbers in `Weights`; the expected counts in `tests/test_reference_tabs.py` move back (Romanza 4 wrong notes). |
 
 ## Known simplifications (accepted for v1)
 
@@ -287,7 +288,7 @@ Details in [SOLVER.md](SOLVER.md#7-known-simplifications).
 - A pinned note's alternatives list holds only its pin.
 - A chord that cannot be fingered (same string, too many fingers, too wide) leaves that
   moment's new notes unplaced; out-of-range notes are left out one by one (F-B).
-- Weights are first guesses, not tuned on real music.
+- Weights are tuned on a small reference set (Q2), not on many players.
 - `shapes_for` is about 60 % of solve time; the next optimisation is caching its
   pitch-level enumeration.
 

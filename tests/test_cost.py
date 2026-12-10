@@ -36,12 +36,12 @@ def test_move_costs():
     low = pick([note(0, 60)], {(2, 1, 1)})
     high = pick([note(1, 64)], {(2, 5, 1)})
     open_e = pick([note(2, 64)], {(1, 0, 0)})
-    assert move_cost(low, high, W) == pytest.approx(3.0 + 0.5 * 4)
+    assert move_cost(low, high, W) == pytest.approx(1.0 + 0.25 * 4)
     assert move_cost(low, low, W) == 0
     assert move_cost(low, open_e, W) == 0 and move_cost(open_e, high, W) == 0
 
 def test_shift_cost_depends_only_on_positions():
-    assert shift_cost(1, 5, W) == pytest.approx(3.0 + 0.5 * 4)
+    assert shift_cost(1, 5, W) == pytest.approx(1.0 + 0.25 * 4)
     assert shift_cost(5, 1, W) == shift_cost(1, 5, W)
     assert shift_cost(7, 7, W) == 0.0
     assert shift_cost(None, 5, W) == 0.0 and shift_cost(5, None, W) == 0.0

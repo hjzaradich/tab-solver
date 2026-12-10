@@ -16,7 +16,7 @@ EXPECTED = {
     "after_rest.musicxml": (8, 0, 2),
     "ode_to_joy.musicxml": (15, 0, 4),
     "open_chords.musicxml": (52, 0, 0),
-    "romanza.musicxml": (60, 4, 26),
+    "romanza.musicxml": (60, 0, 27),
     "scale_b_flat_major.musicxml": (13, 0, 2),
     "scale_c_major.musicxml": (12, 0, 7),
     "scale_e_minor_pentatonic.musicxml": (12, 0, 10),

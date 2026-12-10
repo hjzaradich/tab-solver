@@ -22,8 +22,8 @@ class Weights:
     span: float = 1.0               # times the fraction of reach the shape uses
     barre: float = 1.0              # flat cost of a barre
     height: float = 0.1             # per fret of hand position
-    shift_count: float = 3.0        # flat cost of any position change
-    shift_dist: float = 0.5         # per fret the position moves
+    shift_count: float = 1.0        # flat cost of any position change
+    shift_dist: float = 0.25        # per fret the position moves
     close_call_margin: float = 0.5  # flag a note whose runner-up spot costs at most this much more
     rest_reset: float = 1.0         # quarter notes of silence that free the hand (inf: never)
 

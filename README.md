@@ -389,8 +389,8 @@ curved. Expect rough edges there, and see
 
 ## Known limitations
 
-- The weights that decide what is "easy to play" are untuned first guesses; the choices are
-  sensible but not tested against many players.
+- The weights that decide what is "easy to play" are tuned on a small reference set (8 pieces,
+  187 notes), not on many players.
 - TIFF scans (`.tif`, `.tiff`) are read, but the window cannot show the original page next
   to the tab.
 - `TabSolver.exe` is not code-signed, so Windows SmartScreen may warn on the first start
