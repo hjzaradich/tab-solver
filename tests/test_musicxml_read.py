@@ -50,6 +50,16 @@ def test_transpose_element_wins_over_default(tmp_path):
     attrs = "<divisions>1</divisions><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>"
     assert load(tmp_path, xml_score([n("E", 3)], attrs), default_octave_shift=0).notes[0].pitch == 40
 
+def test_a_part_reading_says_whether_the_part_declares_its_octave(tmp_path):
+    from tabsolver.musicxml import read_part
+    attrs = "<divisions>1</divisions><transpose><chromatic>0</chromatic><octave-change>-1</octave-change></transpose>"
+    with_tr, plain = tmp_path / "with_transpose.musicxml", tmp_path / "no_transpose.musicxml"
+    with_tr.write_text(xml_score([n("E", 3)], attrs), encoding="utf-8")
+    octave_clef = "<divisions>1</divisions><clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>"
+    plain.write_text(xml_score([n("E", 3)], octave_clef), encoding="utf-8")
+    assert read_part(with_tr).transposed is True
+    assert read_part(plain).transposed is False  # a clef alone is not a <transpose>
+
 def test_octave_clef_means_pitches_already_sound(tmp_path):
     attrs = "<divisions>1</divisions><clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>"
     assert load(tmp_path, xml_score([n("E", 2)], attrs), default_octave_shift=-1).notes[0].pitch == 40

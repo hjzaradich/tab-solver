@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import math
 import sys
 from dataclasses import dataclass
 from fractions import Fraction
@@ -115,9 +116,15 @@ def _build_weights(texts: Sequence[str]) -> Weights:
         if name not in names:
             raise ValueError(f"unknown weight {name!r}; choose from " + ", ".join(names))
         try:
-            values[name] = float(number)
+            value = float(number)
         except ValueError:
-            raise ValueError(f"bad --weight {text!r}; expected NAME=NUMBER") from None
+            value = math.nan
+        # WHY: NaN makes every cost comparison false, so the search goes quietly wrong; a
+        # negative weight rewards what it should punish. inf stays: rest_reset=inf is the
+        # way to switch the rest rule off.
+        if math.isnan(value) or value < 0:
+            raise ValueError(f"bad --weight {text!r}; expected NAME=NUMBER, zero or more")
+        values[name] = value
     return dataclasses.replace(Weights(), **values)
 
 

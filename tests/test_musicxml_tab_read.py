@@ -27,10 +27,16 @@ def test_a_tied_note_has_one_entry_under_its_first_id(tmp_path):
     assert read_tab(src) == {0: (5, 3), 2: (4, 0)}
 
 
-def test_half_a_tab_or_an_unreadable_number_is_no_tab(tmp_path):
-    only_string = n("C", 4).replace("</note>", "<notations><technical><string>5</string></technical></notations></note>")
-    src = write(tmp_path, [only_string + xml_tab(n("D", 4), 4, "x")])
-    assert read_tab(src) == {}
+@pytest.mark.parametrize("technical", [
+    "<string>5</string>",                   # only a string
+    "<fret>3</fret>",                       # only a fret
+    "<string>5</string><fret>x</fret>",
+    "<string>5</string><fret>-1</fret>",
+    "<string>5</string><fret/>",
+], ids=["only_string", "only_fret", "fret_x", "fret_minus_one", "empty_fret"])
+def test_half_a_tab_or_an_unreadable_number_is_no_tab(tmp_path, technical):
+    note_el = n("C", 4).replace("</note>", f"<notations><technical>{technical}</technical></notations></note>")
+    assert read_tab(write(tmp_path, [note_el])) == {}
 
 
 def test_reads_back_what_write_tab_wrote(tmp_path):

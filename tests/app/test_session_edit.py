@@ -546,6 +546,18 @@ def test_clef_hint_only_when_auto_reads_treble_an_octave_down(session):
     assert v["score"]["notation"]["clef_hint"] == CLEF_HINT  # a custom tuning reads like a guitar
 
 
+def test_no_clef_hint_on_a_file_that_declares_its_octave(tmp_path):
+    # WHY: an export says its octave with a <transpose>; there the clef change moves the tab.
+    s = Session()
+    try:
+        assert s.open_sample()["score"]["notation"]["clef_hint"] == CLEF_HINT
+        exported = tmp_path / "sample_export.musicxml"
+        exported.write_bytes(s.export("musicxml")[1])
+        assert s.open_path(exported)["score"]["notation"]["clef_hint"] is None
+    finally:
+        s.close()
+
+
 def test_project_keeps_the_corrections(session, tmp_path):
     session.edit({"op": "accidental", "note_id": 1, "accidental": "sharp"})
     name, data = session.export("project")

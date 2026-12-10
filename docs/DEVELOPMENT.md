@@ -559,8 +559,9 @@ Run after changing anything under `src/tabapp/web/` (browser mode is fine:
 - [ ] Empty state shows; "Try the sample piece" opens it.
 - [ ] The tab draws with 6 lines and 4 bars; bar 1 is 0-3-5-3 over a low F at fret 1, bar 2
       an open C chord (x32010), the grace note is small.
-- [ ] The flagged column in bar 4 is tinted and has a mark; the Problems panel lists
-      "Held note released" and "Close call"; clicking one scrolls to and flashes the column.
+- [ ] The flagged column in bar 4 is tinted and has a mark; the Problems panel lists one
+      flag, "Held note released"; clicking it scrolls to and flashes the column. (The sample
+      has no close call; `tests/reference/guitar/scale_c_major.musicxml` shows one.)
 - [ ] Click the first note: the popover lists 2 or more alternatives with costs.
 - [ ] Pick string 2 fret 5: the note redraws as pinned and "Clear all pins (1)" appears.
 - [ ] Unpin from the popover; the pin disappears.

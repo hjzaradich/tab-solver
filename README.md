@@ -368,7 +368,7 @@ Presets:
 
 | Check | Result |
 | --- | --- |
-| Automated tests (`python -m pytest`) | 1594 passed, 3 opt-in tests deselected (2026-11-28; about 2 to 3 minutes). On GitHub the suite passed on Windows with Python 3.10 and 3.12 on its first run (2026-11-28) |
+| Automated tests (`python -m pytest`) | 1775 passed, 2 skipped, 4 opt-in tests deselected (2026-12-10; about 2 minutes). On GitHub the suite passed on Windows with Python 3.10 and 3.12 on its first run (2026-11-28) |
 | Real MuseScore Studio 4.7.7 round trip (`python -m pytest -m realmusescore`) | Passed: the study to `.mscz` and back keeps all 15 pitches (about 14 s; no window opened) |
 | The exported tab staff in MuseScore, Guitar Pro, TuxGuitar | **Not yet checked.** To check MuseScore: install MuseScore Studio 4, run `python -m pytest -m realmusescore`, then open an exported `.tab.musicxml` in MuseScore and look for a tab staff under the notes with the same fret numbers Tab Solver shows. Guitar Pro and TuxGuitar: not checked |
 | **Edit in MuseScore**, in a browser with the real MuseScore | Sample: "Opening the piece in MuseScore…", then MuseScore's window opened on it; a save simulated by converting a changed copy over the hand-off file showed "Saved changes are waiting."; **Load changes** changed the first note (E4 fret 0 to F4 fret 1) and cleared the pin with its notice; Ctrl+Z brought the old music and the pin back; **Done** hid the banner. After the review fixes: the banner appears at once, corrections are disabled with the reason (ArrowUp does nothing) while MuseScore has the piece and after a load until **Done**; **Done without loading** gives "Changes saved in MuseScore were not loaded." |
@@ -394,6 +394,8 @@ curved. Expect rough edges there, and see
 - The tab staff in the MusicXML export is not yet checked in MuseScore, Guitar Pro or TuxGuitar.
 - A file whose tab staff is above the notes, or is not a plain copy of them, is not folded in:
   such a file still shows its notes twice.
+- A piece with a bar whose time unit changes in the middle cannot be exported as MusicXML
+  (the text and project exports work).
 - TIFF scans (`.tif`, `.tiff`) are read, but the window cannot show the original page next
   to the tab.
 - `TabSolver.exe` is not code-signed, so Windows SmartScreen may warn on the first start

@@ -50,11 +50,11 @@ def _load_tree(path: Path) -> ET.ElementTree:
     return _load(path)[0]
 
 
-def _load(path: Path) -> tuple[ET.ElementTree, bool]:
-    """``_load_tree``, and whether a tab staff was folded away."""
+def _load(path: Path) -> tuple[ET.ElementTree, frozenset[int]]:
+    """``_load_tree``, and the indexes of the parts whose tab staff was folded away."""
     tree = _parse(path)
     root = tree.getroot()
-    folded = root.tag == "score-partwise" and _fold_tab_staves(root)
+    folded = _fold_tab_staves(root) if root.tag == "score-partwise" else frozenset()
     return tree, folded
 
 
@@ -330,11 +330,13 @@ def list_parts(path: Path) -> list[str]:
             for i, p in enumerate(root.findall("part"), start=1)]
 
 
-def to_plain_xml(src: Path, dst: Path) -> bool:
+def to_plain_xml(src: Path, dst: Path) -> frozenset[int]:
     """Copy ``src`` (.mxl or plain XML) to ``dst`` as uncompressed UTF-8 XML with a declaration.
 
     Like ``write_tab``, the DOCTYPE, comments and processing instructions are dropped. A
-    linked tab staff is folded into the notes (see ``_fold_tab_staves``); True when one was.
+    linked tab staff is folded into the notes (see ``_fold_tab_staves``). Returns the
+    indexes (0-based, as ``read_score``'s ``part``) of the parts that were folded; empty
+    when none was. WHY per part: only a folded part's note ids change.
     """
     tree, folded = _load(src)
     tree.write(dst, encoding="UTF-8", xml_declaration=True)
@@ -365,6 +367,15 @@ class PartReading:
         self._part_el = part_el
         self._walked = _walk_part(part_el)
         self._chains = _chains(self._walked.pitched)
+
+    @property
+    def transposed(self) -> bool:
+        """True when the part has a <transpose>.
+
+        WHY: such a part says itself which octave its notes sound in, so a change of clef
+        (treble or treble 8vb) does not change it; without one the clef can decide it.
+        """
+        return self._part_el.find(".//transpose") is not None
 
     def score(self, *, octave_shift: int | None = None, default_octave_shift: int = 0) -> Score:
         """The part as a ``Score`` (see ``read_score``)."""
@@ -501,9 +512,19 @@ def _kind_and_dots(el: Element, quarters: Fraction, grace: bool) -> tuple[str, i
     return _kind_of_duration(quarters)
 
 
+def _plain_int(text: str | None) -> int | None:
+    """``text`` as a plain ASCII decimal number (surrounding space allowed); None otherwise.
+
+    WHY not isdigit(): "²" passes it, and int() then raises a message no player can read.
+    """
+    text = (text or "").strip()
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
 def _staff(el: Element) -> int:
-    text = _text(el, "staff")
-    return int(text) if text is not None and text.isdigit() else 1
+    """The <staff> of a note or other element; 1 when it has none or it is not a plain number."""
+    number = _plain_int(_text(el, "staff"))
+    return 1 if number is None else number
 
 
 def _staff_one(el: Element) -> bool:
@@ -632,15 +653,16 @@ def _set_tab(note_el: Element, string: int, fret: int) -> None:
 def _tab_number(note_el: Element, tag: str) -> int | None:
     """The first <string> or <fret> under notations/technical as a plain non-negative integer."""
     el = note_el.find(f"notations/technical/{tag}")
-    text = (el.text or "").strip() if el is not None else ""
-    # isdecimal, not isdigit: "²" passes isdigit but int() rejects it.
-    return int(text) if text.isascii() and text.isdecimal() else None
+    return _plain_int(el.text) if el is not None else None
 
 
 # --- A linked tab staff: the notes written a second time on a TAB staff below them ---
 
-def _fold_tab_staves(root: Element) -> bool:
-    """Fold each part's linked tab staff into its notes; True when any part was folded.
+def _fold_tab_staves(root: Element) -> frozenset[int]:
+    """Fold each part's linked tab staff into its notes; the indexes of the folded parts.
+
+    A part's index is its position among the root's <part> elements, as ``_select_part``
+    counts them.
 
     MuseScore and TuxGuitar write a guitar part as notation with the same notes again on a
     TAB staff below it. Read as it is, every note would count twice. Per part, all or
@@ -649,21 +671,22 @@ def _fold_tab_staves(root: Element) -> bool:
     with the same start, written pitch and grace flag. A part that does not fold exactly is
     left as it was, so no note is ever dropped or moved by this.
     """
-    folded = False
+    folded: set[int] = set()
+    parts = 0
     for i, part_el in enumerate(list(root)):
         if part_el.tag != "part":
             continue
         new = _folded_part(part_el)
         if new is not None:
             root[i] = new
-            folded = True
-    return folded
+            folded.add(parts)
+        parts += 1
+    return frozenset(folded)
 
 
 def _staff_number(text: str | None) -> int | None:
     """A staff ``number`` attribute as an integer; None when it is not a plain one."""
-    text = (text or "").strip()
-    return int(text) if text.isascii() and text.isdecimal() else None
+    return _plain_int(text)
 
 
 def _folded_part(part_el: Element) -> Element | None:

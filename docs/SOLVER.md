@@ -238,7 +238,8 @@ print(base.total_cost, trial.total_cost)
 The weights are tuned against the pieces in `tests/reference`, which come with a tab known to
 be good: `python -m tabsolver.compare tests/reference/guitar` says how many notes the solver
 puts where the file has them (187 of 187 today), and `--weight NAME=VALUE` tries another
-number. The set is small (8 pieces), so add pieces you know before trusting a new default.
+number (zero or more; `inf` is allowed, so `rest_reset=inf` switches the rest rule off).
+The set is small (8 pieces), so add pieces you know before trusting a new default.
 
 To change a default, edit `Weights` and run `python -m pytest`. Tests that depend on the
 numbers: `tests/test_cost.py` (exact shape costs), `tests/test_alternatives.py` (close-call

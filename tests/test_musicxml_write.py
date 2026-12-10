@@ -49,7 +49,7 @@ def test_existing_notations_are_kept(tmp_path):
     assert len(note_el.findall("notations")) == 1
     assert [c.tag for c in copy.find("notations")] == ["technical"]
 
-def test_notations_inserted_before_lyric(tmp_path):
+def test_the_lyric_stays_on_the_note_and_not_on_the_copy(tmp_path):
     lyric = n("C", 4).replace("</note>", "<lyric><text>la</text></lyric></note>")
     _, _, root = run(tmp_path, xml_score([lyric]))
     note_el, copy = on_staff(root, "1")[0], on_staff(root, "2")[0]
@@ -71,7 +71,7 @@ def test_mxl_source(tmp_path):
     assert dst.read_bytes().startswith(b"<?xml")
     assert frets(ET.parse(dst).getroot()) == [("5", "3"), ("4", "0")]
 
-def test_tab_goes_into_the_first_of_several_notations(tmp_path):
+def test_several_notations_are_untouched_and_the_copy_has_one(tmp_path):
     two = n("C", 4).replace("</note>", '<notations><slur type="start"/></notations>'
                                        "<notations><fermata/></notations></note>")
     _, _, root = run(tmp_path, xml_score([two]))

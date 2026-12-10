@@ -1,6 +1,8 @@
 """How far the solver agrees with a tab that is known to be good."""
 from fractions import Fraction
 
+import pytest
+
 from helpers import seq, xml_note as n, xml_score, xml_tab
 from tabsolver.compare import Agreement, Difference, compare, compare_file, format_agreement, main
 from tabsolver.instrument import PRESETS
@@ -66,6 +68,17 @@ def test_main_takes_weights_and_refuses_unknown_ones(tmp_path, capsys):
     assert main([path, "--weight", "shift_count=1.5", "--weight", "height=0.2"]) == 0
     assert main([path, "--weight", "nope=1"]) == 2
     assert "unknown weight 'nope'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text", ["shift_count=lots", "shift_count=nan", "shift_count=-1"])
+def test_main_refuses_a_weight_that_is_not_a_number_zero_or_more(tmp_path, capsys, text):
+    assert main([str(piece(tmp_path)), "--weight", text]) == 2
+    assert capsys.readouterr().err == f"error: bad --weight '{text}'; expected NAME=NUMBER, zero or more\n"
+
+
+def test_main_takes_an_endless_weight(tmp_path):
+    # rest_reset=inf is the documented way to switch the rest rule off.
+    assert main([str(piece(tmp_path)), "--weight", "rest_reset=inf"]) == 0
 
 
 def test_main_errors(tmp_path, capsys):

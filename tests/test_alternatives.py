@@ -25,7 +25,9 @@ def test_default_margin_ignores_a_runner_up_that_is_clearly_worse():
     assert flags[0].message == "E on string 1 fret 0; also string 2 fret 5 (+0.2)"
 
 def test_margin_controls_the_flag():
-    assert solve(seq(64), G, Weights(close_call_margin=0.1)).flags == []
+    # B3's runner-up is +0.1: flagged with the default margin, not with a margin of 0.05
+    assert [f.kind for f in solve(seq(59), G).flags] == ["close_call"]
+    assert solve(seq(59), G, Weights(close_call_margin=0.05)).flags == []
 
 def test_note_with_one_position_has_one_alternative_and_no_flag():
     sol = solve(seq(40), G)

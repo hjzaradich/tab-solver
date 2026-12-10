@@ -149,6 +149,9 @@ class _Loaded:
     opened_at: int = 0
     # Which document this is (document.id): changes only when another one is opened.
     document_id: int = 0
+    # The part shown has a <transpose> (``PartReading.transposed``). WHY kept: the view must
+    # not parse XML, and such a part's octave does not follow its clef (see ``clef_hint``).
+    transposed: bool = False
 
 
 @dataclass(frozen=True)
@@ -346,8 +349,10 @@ class Session:
         score["stats"]["solve_ms"] = loaded.solve_ms
         if score["notation"] is not None:
             # WHY: with Octave on Auto an instrument that reads plain treble an octave down
-            # (guitar music) sounds the same under the treble and the treble-8 clef.
-            auto_octave = self._cfg.octave_shift is None and self._inst.written_octave_shift == -1
+            # (guitar music) sounds the same under the treble and the treble-8 clef, unless
+            # the part declares its octave with a <transpose> (every export does).
+            auto_octave = (self._cfg.octave_shift is None and self._inst.written_octave_shift == -1
+                           and not loaded.transposed)
             score["notation"] = {**score["notation"], "clef_hint": CLEF_HINT if auto_octave else None}
         return score
 
@@ -411,7 +416,7 @@ class Session:
         The file is copied to plain XML, its parts listed and part 0 read and solved
         before anything changes; any failure raises ``SessionError`` and changes nothing.
         With ``project``, its instrument, part and pins are used instead (pins through
-        the stale-pin filter, or none, with a notice, when a tab staff was folded away)
+        the stale-pin filter, or none, with a notice, when that part's tab staff was folded away)
         and the instrument becomes the session's, saved to settings.
         ``label`` (default: the document name) is what error messages call the file;
         ``error`` (default: ``"Cannot open <label>: "``) is how an error message starts,
@@ -424,7 +429,8 @@ class Session:
         try:
             # A plain open keeps the session's instrument, which is already built.
             inst = cfg.build() if project else self._inst
-            folded = to_plain_xml(path, incoming)
+            # Only the part shown matters: another part's fold leaves this one's note ids alone.
+            folded = part in to_plain_xml(path, incoming)
             parts = tuple(list_parts(incoming))
             if not parts:
                 raise ValueError("the file has no parts.")
@@ -448,7 +454,7 @@ class Session:
         self._revision += 1
         self._document_id += 1
         self._loaded = _Loaded(doc, parts, part, score, solution, ms, notation, self._revision,
-                               self._document_id)
+                               self._document_id, reading.transposed)
         self._pins = pins
         self._clear_history()
         self._edit_hinted = False
@@ -776,7 +782,8 @@ class Session:
                 if part != self._loaded.part:
                     notation = _read_notation(reading, part, score)
                 loaded = dataclasses.replace(self._loaded, part=part, score=score,
-                                             solution=solution, solve_ms=ms, notation=notation)
+                                             solution=solution, solve_ms=ms, notation=notation,
+                                             transposed=reading.transposed)
             dropped = len(self._pins) - len(pins)
 
             if self._loaded is not None and part != self._loaded.part:
@@ -948,7 +955,7 @@ class Session:
                 # staff a plain copy of the notes; the reader then folds it and every id in
                 # ``result`` means another note. (Safe in place: the file is parsed whole
                 # before it is written.)
-                folded = to_plain_xml(incoming, incoming)
+                folded = self._loaded.part in to_plain_xml(incoming, incoming)
             except (ValueError, OSError) as e:
                 incoming.unlink(missing_ok=True)
                 raise _wrapped(f"{_CORRECTION_FAILED}{_reason(e)}") from e
@@ -1062,7 +1069,7 @@ class Session:
         if clear_redo:
             self._redo.clear()
         self._loaded = dataclasses.replace(loaded, parts=parts, part=part, score=score, solution=solution,
-                                           solve_ms=ms, notation=notation)
+                                           solve_ms=ms, notation=notation, transposed=reading.transposed)
         self._pins = kept
         self._revision += 1
         self._focus_note, self._focus_only = None, False

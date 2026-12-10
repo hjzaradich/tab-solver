@@ -294,8 +294,8 @@ history (`edits`; at most 50), the redo history is cleared, `document.revision` 
 one, and `focus_note` / `focus_only` say which note to keep selected. When
 `display.show_notation` is off, the first correction of a document adds the notice
 `Turn on "Show sheet music" to see what you are correcting.`
-A correction that makes a linked tab staff a plain copy of the notes folds it away (each
-note is then read once); the pins are cleared, `focus_note` is `null`, and the notice is
+A correction that makes the open part's linked tab staff a plain copy of the notes folds it
+away (each note is then read once); the pins are cleared, `focus_note` is `null`, and the notice is
 `This change made the tab staff a copy of the notes, so each note is now read once.`,
 followed by `The pins were cleared, because they no longer pointed at the same notes.`
 when there were pins.
@@ -576,7 +576,7 @@ middle line, 8 the top line; below 0 and above 8 need ledger lines.
 | `score.notation.key_choices[].fifths` | int | `-7` … `7` (the value sent as `fifths`) |
 | `score.notation.key_choices[].label` | string | e.g. `No sharps or flats (C major / A minor)`, `1 sharp (G major / E minor)`, `3 sharps (A major / F♯ minor)`, `2 flats (B♭ major / G minor)` |
 | `score.notation.clef_choice` | string | `"treble"`, `"treble8"`, `"bass"`, or `"other"` for any other clef and when the file has none (the select then shows a disabled `As in the file`) |
-| `score.notation.clef_hint` | string or null | Shown under the Clef select: `With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; the choice only changes how the music is drawn.` when the instrument reads plain treble an octave down (every preset, and custom tunings) and Octave is Auto; else `null` |
+| `score.notation.clef_hint` | string or null | Shown under the Clef select: `With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; the choice only changes how the music is drawn.` when the instrument reads plain treble an octave down (every preset, and custom tunings), Octave is Auto and the open part has no `<transpose>`; else `null` (a part with a `<transpose>`, as every MusicXML export has, keeps its octave whatever its clef, so there the clef change moves the tab) |
 | `score.notation.clef_choices` | list | The clefs the player can choose |
 | `score.notation.clef_choices[].id` | string | `"treble"`, `"treble8"` or `"bass"` (the value sent as `clef`) |
 | `score.notation.clef_choices[].label` | string | `Treble`, `Treble, sounding an octave lower (guitar)`, `Bass` |
@@ -851,9 +851,12 @@ resume work, with the piece embedded so the original file is not needed.
 Anything else → "not a Tab Solver project file." On opening, the embedded piece goes
 through the normal MusicXML path; pins that no longer fit the instrument are dropped with a
 notice, and the project's instrument becomes the session's (and is saved to settings).
-When the embedded piece has a linked tab staff that is folded away on opening, the project
-was saved with every note counted twice, so all its pins are cleared, with the notice
+When the project's part has a linked tab staff that is folded away on opening, the project
+was saved with every note of that part counted twice, so all its pins are cleared, with the
+notice
 `The pins of this project were cleared, because it was saved before Tab Solver read its tab staff.`
+A tab staff folded away in another part leaves the pins alone: that part's notes are not
+the project's.
 
 To change the format: bump `_VERSION` in `src/tabapp/project.py`, keep reading version 1,
 and extend `tests/app/test_project.py`.

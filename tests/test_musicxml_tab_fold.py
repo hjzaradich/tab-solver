@@ -37,7 +37,7 @@ def test_the_files_own_tab_moves_onto_the_notes(tmp_path):
 
 def test_to_plain_xml_writes_the_folded_file_and_says_so(tmp_path):
     out = tmp_path / "plain.musicxml"
-    assert to_plain_xml(linked(tmp_path), out) is True
+    assert to_plain_xml(linked(tmp_path), out) == frozenset({0})
     root = ET.parse(out).getroot()
     assert len(list(root.iter("note"))) == 4
     assert [c.findtext("sign") for c in root.iter("clef")] == ["G"]
@@ -45,7 +45,7 @@ def test_to_plain_xml_writes_the_folded_file_and_says_so(tmp_path):
     assert root.find(".//backup") is None
     plain = tmp_path / "one_staff.musicxml"
     plain.write_text(xml_score([n("C", 4)]), encoding="utf-8")
-    assert to_plain_xml(plain, tmp_path / "copy.musicxml") is False
+    assert to_plain_xml(plain, tmp_path / "copy.musicxml") == frozenset()
 
 
 def test_tab_staff_notes_without_numbers_are_removed_all_the_same(tmp_path):
@@ -56,14 +56,14 @@ def test_tab_staff_notes_without_numbers_are_removed_all_the_same(tmp_path):
 def test_a_tab_note_the_notation_does_not_have_stops_the_fold(tmp_path):
     path = linked(tmp_path, lower="".join(on(2, s, tab=(2, 5), voice=5) for s in "EFGB"))
     assert len(read_score(path).notes) == 8                 # as before this change: nothing is dropped
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset()
 
 
 def test_a_tab_staff_in_the_middle_of_the_bar_is_left_alone(tmp_path):
     path = linked(tmp_path, lower=LOWER + BACK + on(1, "C", dur=4, voice=2))
     assert len(read_score(path).notes) == 9
     out = tmp_path / "copy.musicxml"
-    assert to_plain_xml(path, out) is False
+    assert to_plain_xml(path, out) == frozenset()
     # The tree is exactly as loaded when the fold stops.
     assert ET.tostring(ET.parse(out).getroot()) == ET.tostring(ET.parse(path).getroot())
 
@@ -90,7 +90,7 @@ def test_rests_and_directions_of_the_tab_staff_go_too(tmp_path):
     lower = (xml_rest(4, voice=5, staff=2)
              + "<direction><direction-type><words>let ring</words></direction-type><staff>2</staff></direction>")
     out = tmp_path / "plain.musicxml"
-    assert to_plain_xml(linked(tmp_path, lower=lower), out) is True
+    assert to_plain_xml(linked(tmp_path, lower=lower), out) == frozenset({0})
     root = ET.parse(out).getroot()
     assert root.find(".//rest") is None and root.find(".//direction") is None
 
@@ -101,7 +101,7 @@ def test_a_tab_only_part_is_left_alone(tmp_path):
     path.write_text(xml_score(["".join(xml_tab(n(s, 4), 2, f) for s, f in zip("EFGA", (5, 6, 8, 10)))],
                               attributes=attrs), encoding="utf-8")
     assert len(read_score(path).notes) == 4 and len(read_tab(path)) == 4
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset()
 
 
 def test_a_tab_staff_above_the_notation_is_left_alone(tmp_path):
@@ -113,7 +113,7 @@ def test_a_tab_staff_above_the_notation_is_left_alone(tmp_path):
 def test_a_part_that_cannot_be_timed_is_left_for_the_reader_to_refuse(tmp_path):
     broken = UPPER.replace("<duration>1</duration>", "", 1)
     path = linked(tmp_path, upper=broken)
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False          # and does not raise
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset()  # and does not raise
     with pytest.raises(ValueError, match="a note has no usable duration"):
         read_score(path)
 
@@ -128,11 +128,12 @@ def test_every_part_is_folded(tmp_path):
     path.write_text(text, encoding="utf-8")
     assert len(read_score(path).notes) == 4 and len(read_score(path, part=1).notes) == 4
     assert read_tab(path, part=1) == {0: (2, 5), 1: (2, 6), 2: (2, 8), 3: (2, 10)}
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset({0, 1})
 
 
 def test_a_rest_that_would_move_stops_the_fold(tmp_path):
     path = linked(tmp_path, lower=LOWER + BACK + xml_rest(4, voice=2, staff=1))
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset()
     assert len(read_score(path).notes) == 8
     assert [r.onset for r in read_notation(path).rests] == [0]
 
@@ -141,6 +142,64 @@ def test_a_transpose_of_the_tab_staff_that_sets_the_octave_stops_the_fold(tmp_pa
     attrs = ATTRS + '<transpose number="2"><diatonic>0</diatonic><chromatic>0</chromatic>' \
                     '<octave-change>-1</octave-change></transpose>'
     path = linked(tmp_path, attrs=attrs)
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") == frozenset()
     # As before this task: the tab staff's transpose is the part's first, so all 8 sound an octave down.
     assert [x.pitch for x in read_score(path).notes] == [52, 52, 53, 53, 55, 55, 57, 57]
+
+
+def test_a_staff_number_that_is_not_a_plain_number_counts_as_staff_one(tmp_path):
+    # "²" passes str.isdigit() but int() refuses it; the reader must still open the file.
+    odd = on(1, "F").replace("<staff>1</staff>", "<staff>²</staff>")
+    path = linked(tmp_path, upper=on(1, "E") + odd + on(1, "G") + on(1, "A"), name="odd_staff.musicxml")
+    assert [x.pitch for x in read_score(path).notes] == [64, 65, 67, 69]
+
+
+def test_the_folded_tab_goes_before_a_lyric_and_into_the_first_notations(tmp_path):
+    lyric = "<lyric><text>la</text></lyric>"
+    two = on(1, "E").replace("</note>", '<notations><slur type="start"/></notations>'
+                                        f"<notations><fermata/></notations>{lyric}</note>")
+    sung = on(1, "F").replace("</note>", f"{lyric}</note>")  # no <notations> of its own yet
+    out = tmp_path / "plain.musicxml"
+    path = linked(tmp_path, upper=two + sung + on(1, "G") + on(1, "A"), name="lyric_linked.musicxml")
+    assert to_plain_xml(path, out) == frozenset({0})
+    first, second = list(ET.parse(out).getroot().iter("note"))[:2]
+    tags = [c.tag for c in first]
+    assert tags.index("notations") < tags.index("lyric") and tags.count("notations") == 2
+    notations = first.findall("notations")
+    assert [c.tag for c in notations[0]] == ["slur", "technical"]
+    assert notations[0].findtext("technical/string") == "2" and notations[0].findtext("technical/fret") == "5"
+    assert [c.tag for c in notations[1]] == ["fermata"]
+    tags = [c.tag for c in second]
+    assert tags[-2:] == ["notations", "lyric"] and second.findtext("notations/technical/fret") == "6"
+
+
+LEFT_REPEAT = '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>'
+CLOSING = '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>'
+
+
+def barlined(tmp_path, name):
+    """Two bars of two notes and their tab: a left repeat first, a closing barline after the tab staff."""
+    back = "<backup><duration>2</duration></backup>"
+    bars = []
+    for steps, frets in (("EF", (5, 6)), ("GA", (8, 10))):
+        upper = "".join(on(1, s) for s in steps)
+        lower = "".join(on(2, s, tab=(2, f), voice=5) for s, f in zip(steps, frets))
+        bars.append(upper + back + lower)
+    bars[-1] += CLOSING
+    text = xml_score(bars, attributes=ATTRS).replace(
+        '<measure number="1"><attributes>', f'<measure number="1">{LEFT_REPEAT}<attributes>')
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_file_with_barlines_folds(tmp_path):
+    path = barlined(tmp_path, "barlines.musicxml")
+    assert [x.pitch for x in read_score(path).notes] == [64, 65, 67, 69]
+    assert read_tab(path) == {0: (2, 5), 1: (2, 6), 2: (2, 8), 3: (2, 10)}
+    out = tmp_path / "barlines_plain.musicxml"
+    assert to_plain_xml(path, out) == frozenset({0})
+    first, last = ET.parse(out).getroot().findall(".//measure")
+    assert list(first)[0].tag == "barline" and list(first)[0].get("location") == "left"
+    assert [c.tag for c in last] == ["note", "note", "barline"]   # no <backup> before the barline
+    assert ET.parse(out).getroot().find(".//backup") is None

@@ -1,6 +1,7 @@
 """The exported file: the notation staff, and below it a TAB staff with the solver's frets."""
 import dataclasses
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 import pytest
 from helpers import TWO_PART_SCORE, xml_note as n, xml_score, xml_tab
@@ -180,3 +181,61 @@ def test_other_parts_are_untouched(tmp_path):
     assert first.find(".//transpose") is None and first.find(".//technical") is None
     assert second.findtext(".//staves") == "2"
     assert read_score(dst, default_octave_shift=-1) == read_score(src, default_octave_shift=-1)
+
+
+LEFT_REPEAT = '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>'
+CLOSING = '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>'
+
+
+def test_bars_with_barlines_export_and_read_back(tmp_path):
+    src, dst = tmp_path / "barlines_in.musicxml", tmp_path / "barlines_out.musicxml"
+    text = xml_score([n("C", 4) + n("D", 4), n("E", 4) + n("F", 4) + CLOSING]).replace(
+        '<measure number="1"><attributes>', f'<measure number="1">{LEFT_REPEAT}<attributes>')
+    src.write_text(text, encoding="utf-8")
+    solution = solve(read_score(src, default_octave_shift=-1), G)
+    write_tab(src, dst, solution, G)
+    first, last = ET.parse(dst).getroot().findall(".//measure")
+    assert list(first)[0].tag == "barline" and list(first)[0].get("location") == "left"
+    # The tab staff's material comes after the bar's own notes and before the closing barline.
+    assert [c.tag + "@" + (c.findtext("staff") or "1") for c in last] == \
+        ["note@1", "note@1", "backup@1", "note@2", "note@2", "barline@1"]
+    assert read_score(dst, default_octave_shift=-1) == read_score(src, default_octave_shift=-1)
+    assert read_tab(dst) == {i: (p.string, p.fret) for i, p in solution.placements.items()}
+
+
+_SEMITONE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
+_FIXTURES = Path(__file__).parent / "fixtures"
+_PIECES = [_FIXTURES / "study.musicxml", *sorted((Path(__file__).parent / "reference" / "guitar").glob("*.musicxml"))]
+
+
+def _midi(el, step="step", alter="alter", octave="octave"):
+    return 12 * (int(el.findtext(octave)) + 1) + _SEMITONE[el.findtext(step)] + int(el.findtext(alter) or 0)
+
+
+@pytest.mark.parametrize("octave_shift", [None, 0, -1])
+@pytest.mark.parametrize("capo", [0, 2, 5])
+@pytest.mark.parametrize("piece", _PIECES, ids=lambda p: p.stem)
+def test_every_tab_note_sounds_the_pitch_of_its_note(tmp_path, piece, capo, octave_shift):
+    # As another program reads the export: a note sounds its written pitch plus the part's
+    # <transpose>, and a tab note sounds its string's tuning (<staff-tuning>) plus its fret.
+    inst = dataclasses.replace(G, capo=capo)
+    dst = tmp_path / "pitch_check.musicxml"
+    score = read_score(piece, octave_shift=octave_shift, default_octave_shift=inst.written_octave_shift)
+    solution = solve(score, inst)
+    write_tab(piece, dst, solution, inst, octave_shift=octave_shift)
+    part = ET.parse(dst).getroot().find("part")
+    transpose = part.find(".//transpose")  # none when the file's clef already says it (8vb)
+    shift = 0 if transpose is None else (int(transpose.findtext("chromatic") or 0)
+                                         + 12 * int(transpose.findtext("octave-change") or 0))
+    details = [d for d in part.iter("staff-details") if d.find("staff-tuning") is not None]
+    assert len(details) == 1
+    lines = {int(t.get("line")): _midi(t, "tuning-step", "tuning-alter", "tuning-octave")
+             for t in details[0].findall("staff-tuning")}
+    on_tab = [x for x in part.iter("note")
+              if x.find("pitch") is not None and x.findtext("staff") == details[0].get("number")]
+    assert on_tab
+    for x in on_tab:
+        string, fret = int(x.findtext("notations/technical/string")), int(x.findtext("notations/technical/fret"))
+        assert lines[len(lines) - string + 1] + fret == _midi(x.find("pitch")) + shift
+    assert read_score(dst, default_octave_shift=inst.written_octave_shift) == score
+    assert read_tab(dst) == {i: (p.string, p.fret) for i, p in solution.placements.items()}

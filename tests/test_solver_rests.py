@@ -55,3 +55,15 @@ def test_the_cost_is_that_of_the_two_halves():
     first, second = phrases(8)
     whole = solve(Score.of(first + second), G, OLD)
     assert whole.total_cost == solve(Score.of(first), G, OLD).total_cost + solve(Score.of(second), G, OLD).total_cost
+
+
+def test_a_rest_before_a_note_that_cannot_be_played_still_frees_the_hand():
+    first, second = phrases(8)
+    # The note that starts after the rest is far too high for a guitar; the phrase follows it.
+    high = note(8, 100, onset=10, dur=Fraction(1, 2))
+    second = [note(n.id, n.pitch, onset=n.onset + Fraction(1, 2), dur=n.duration) for n in second]
+    solution = solve(Score.of(first + [high] + second), G, OLD)
+    assert 8 not in solution.placements                       # it stays, unplaced
+    assert any(8 in f.note_ids for f in solution.flags)       # and flagged
+    p = solution.placements[4]
+    assert (p.string, p.fret) == (1, 1)

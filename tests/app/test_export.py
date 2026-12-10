@@ -384,3 +384,54 @@ def test_such_a_project_without_pins_opens_without_a_notice(session, tmp_path):
     dst = tmp_path / "linked_plain.tabproj"
     save_project(dst, ProjectData("linked.musicxml", LINKED, InstrumentConfig(), 0, {}))
     assert session.open_path(dst)["notices"] == []
+
+
+def _voice_and_linked_guitar():
+    """Part 0 a Voice with no tab staff; part 1 a Guitar with a linked tab staff."""
+    one = LINKED
+    start = one.index('<part id="P1">')
+    guitar = one[start:one.index("</part>") + len("</part>")].replace('id="P1"', 'id="P2"')
+    from helpers import xml_note
+    voice = ('<part id="P1"><measure number="1"><attributes><divisions>1</divisions></attributes>'
+             + "".join(xml_note(s, 4) for s in "CDEF") + "</measure></part>")
+    part_list = ('<part-list><score-part id="P1"><part-name>Voice</part-name></score-part>'
+                 '<score-part id="P2"><part-name>Guitar</part-name></score-part></part-list>')
+    head = one[:one.index("<part-list>")]
+    return head + part_list + voice + guitar + "</score-partwise>"
+
+
+TWO_PARTS = _voice_and_linked_guitar()
+
+
+def test_a_project_on_a_part_without_a_tab_staff_keeps_its_pins(session, tmp_path):
+    dst = tmp_path / "voice_part.tabproj"
+    # Note 0 is the written C4 (sounding C3); string 6 fret 8 fits it. Part 0's ids are the same
+    # before and after the fold of part 1, so the pin still means that note.
+    save_project(dst, ProjectData("two.musicxml", TWO_PARTS, InstrumentConfig(), 0, {0: (6, 8)}))
+    v = session.open_path(dst)
+    assert v["document"]["part"] == 0
+    assert v["pins"] == {"0": [6, 8]} and v["notices"] == []
+
+
+def test_a_project_on_the_part_with_the_tab_staff_loses_its_pins(session, tmp_path):
+    dst = tmp_path / "guitar_part.tabproj"
+    save_project(dst, ProjectData("two.musicxml", TWO_PARTS, InstrumentConfig(), 1, {0: (4, 2)}))
+    v = session.open_path(dst)
+    assert v["document"]["part"] == 1
+    assert v["pins"] == {} and v["notices"] == [PINS_GONE]
+
+
+def test_a_bar_whose_time_unit_changes_cannot_be_exported_as_musicxml(session, tmp_path):
+    from helpers import xml_note, xml_score
+    src = tmp_path / "divisions.musicxml"
+    bar = xml_note("C", 4) + "<attributes><divisions>2</divisions></attributes>" + xml_note("D", 4, dur=2)
+    src.write_text(xml_score([bar]), encoding="utf-8")
+    session.open_path(src)
+    before = state(session)
+    with pytest.raises(SessionError) as e:
+        session.export("musicxml")
+    assert str(e.value) == ("Could not export divisions.musicxml: the time unit changes inside bar 1; "
+                            "a tab staff cannot be added.")
+    assert state(session) == before
+    assert session.export("text")[0] == "divisions.tab.txt"
+    assert session.pin(0, 6, 8)["pins"] == {"0": [6, 8]}  # written C4 sounds C3
