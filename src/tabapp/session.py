@@ -89,7 +89,9 @@ _STALE = "The piece changed. Try again."
 _KEY_CHANGES_GONE = "This piece had key changes. It now has one key signature throughout; Undo brings them back."
 _PINS_GONE = ("The pins of this project were cleared, because it was saved before Tab Solver read its "
               "tab staff.")
-_CLEF_CHANGES_GONE ="This piece had clef changes. It now has one clef throughout; Undo brings them back."
+_TAB_FOLDED = "This change made the tab staff a copy of the notes, so each note is now read once."
+_TAB_FOLDED_PINS = " The pins were cleared, because they no longer pointed at the same notes."
+_CLEF_CHANGES_GONE = "This piece had clef changes. It now has one clef throughout; Undo brings them back."
 CLEF_HINT = ('With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; '
              "the choice only changes how the music is drawn.")
 
@@ -941,16 +943,32 @@ class Session:
                 # the note selected, no history entry, the revision stays.
                 self._focus_note = correction.focus(result) if correction.focus_on == "same" else None
                 return self.view()
+            try:
+                # The reader's own normal form, as when opening. WHY: an edit can make a tab
+                # staff a plain copy of the notes; the reader then folds it and every id in
+                # ``result`` means another note. (Safe in place: the file is parsed whole
+                # before it is written.)
+                folded = to_plain_xml(incoming, incoming)
+            except (ValueError, OSError) as e:
+                incoming.unlink(missing_ok=True)
+                raise _wrapped(f"{_CORRECTION_FAILED}{_reason(e)}") from e
+            except Exception as e:
+                incoming.unlink(missing_ok=True)
+                raise _wrapped("That correction could not be made.") from e
             # A deleted note's pin goes quietly. When two notes become one (two tie chains
-            # joined), the pin of the lower old id wins.
+            # joined), the pin of the lower old id wins. After a fold no old id can be trusted.
             pins: Pins = {}
-            for nid in sorted(self._pins):
+            for nid in () if folded else sorted(self._pins):
                 new_id = result.id_map.get(nid)
                 if new_id is not None and new_id not in pins:
                     pins[new_id] = self._pins[nid]
+            had_pins = bool(self._pins)
             old_score = self._loaded.score
             self._swap_in(incoming, pins, self._undo, clear_redo=True)
-            if correction.focus_on == "neighbour":
+            if folded:
+                self._focus_note, self._focus_only = None, False
+                self._notices.append(_TAB_FOLDED + (_TAB_FOLDED_PINS if had_pins else ""))
+            elif correction.focus_on == "neighbour":
                 self._focus_note = _neighbour(old_score, correction.note_id, self._loaded.score)
                 self._focus_only = self._focus_note is not None
             else:

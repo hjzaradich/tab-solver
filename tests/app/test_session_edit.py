@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 
 import pytest
-from helpers import TWO_PART_SCORE, xml_note
+from helpers import TWO_PART_SCORE, xml_note, xml_score, xml_tab
 
 from tabapp.session import Session, SessionError
 
@@ -229,6 +229,69 @@ def test_the_pin_of_a_moved_note_no_longer_fits(session):
     session.pin(13, *spare_spot(session.view(), 13))
     v = session.edit({"op": "move", "note_id": 13, "steps": 1})
     assert v["pins"] == {} and "Removed 1 pin that no longer fits." in v["notices"]
+
+
+# --- a tab staff that an edit makes a plain copy of the notes ---
+
+_FOLDED = "This change made the tab staff a copy of the notes, so each note is now read once."
+_FOLDED_PINS = _FOLDED + " The pins were cleared, because they no longer pointed at the same notes."
+
+
+def tab_staff_piece(tmp_path):
+    """Notation E F G A on staff 1; a TAB staff below with E F G B, so it is not folded on opening.
+
+    Ids as opened: 0-3 the notation, 4-7 the tab staff (7 is its B).
+    """
+    attrs = ('<divisions>1</divisions><staves>2</staves>'
+             '<clef number="1"><sign>G</sign><line>2</line></clef>'
+             '<clef number="2"><sign>TAB</sign><line>5</line></clef>')
+    upper = "".join(xml_note(s, 4, staff=1) for s in "EFGA")
+    lower = "".join(xml_tab(xml_note(s, 4, staff=2, voice=5), 2, f) for s, f in zip("EFGB", (5, 6, 8, 12)))
+    path = tmp_path / "tab_staff_edit.musicxml"
+    path.write_text(xml_score([upper + "<backup><duration>4</duration></backup>" + lower], attributes=attrs),
+                    encoding="utf-8")
+    return path
+
+
+def count(v):
+    return sum(len(m["notes"]) for m in v["score"]["moments"])
+
+
+def test_an_edit_that_makes_the_tab_staff_a_copy_folds_it_and_clears_the_pins(session, tmp_path):
+    v = session.open_path(tab_staff_piece(tmp_path))
+    assert count(v) == 8
+    spot = spare_spot(v, 0)
+    session.pin(0, *spot)
+    v = session.edit({"op": "move", "note_id": 7, "steps": -1})
+    assert count(v) == 4 and v["pins"] == {} and _FOLDED_PINS in v["notices"]
+    assert v["focus_note"] is None and v["focus_only"] is False
+    dst = tmp_path / "folded_edit.tabproj"
+    session.export_to("project", dst)
+    other = Session()
+    try:
+        reopened = other.open_path(dst)
+        assert count(reopened) == 4 and reopened["notices"] == []
+    finally:
+        other.close()
+    v = session.undo()
+    assert count(v) == 8 and v["pins"] == {"0": list(spot)}
+    v = session.redo()
+    assert count(v) == 4 and v["pins"] == {}
+
+
+def test_such_an_edit_without_pins_says_only_that_the_tab_staff_was_folded(session, tmp_path):
+    session.open_path(tab_staff_piece(tmp_path))
+    v = session.edit({"op": "move", "note_id": 7, "steps": -1})
+    assert count(v) == 4 and _FOLDED in v["notices"] and _FOLDED_PINS not in v["notices"]
+
+
+def test_an_edit_that_leaves_the_tab_staff_different_keeps_the_pins(session, tmp_path):
+    v = session.open_path(tab_staff_piece(tmp_path))
+    spot = spare_spot(v, 0)
+    session.pin(0, *spot)
+    v = session.edit({"op": "move", "note_id": 1, "steps": 1})
+    assert count(v) == 8 and v["pins"] == {"0": list(spot)}
+    assert _FOLDED not in v["notices"] and _FOLDED_PINS not in v["notices"]
 
 
 # --- history ---

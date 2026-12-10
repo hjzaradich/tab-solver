@@ -3,7 +3,7 @@ import xml.etree.ElementTree as ET
 
 import pytest
 from helpers import xml_note as n, xml_rest, xml_score, xml_tab
-from tabsolver.musicxml import read_score, read_tab, to_plain_xml
+from tabsolver.musicxml import read_notation, read_score, read_tab, to_plain_xml
 
 ATTRS = ('<divisions>1</divisions><staves>2</staves>'
          '<clef number="1"><sign>G</sign><line>2</line></clef>'
@@ -62,7 +62,10 @@ def test_a_tab_note_the_notation_does_not_have_stops_the_fold(tmp_path):
 def test_a_tab_staff_in_the_middle_of_the_bar_is_left_alone(tmp_path):
     path = linked(tmp_path, lower=LOWER + BACK + on(1, "C", dur=4, voice=2))
     assert len(read_score(path).notes) == 9
-    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    out = tmp_path / "copy.musicxml"
+    assert to_plain_xml(path, out) is False
+    # The tree is exactly as loaded when the fold stops.
+    assert ET.tostring(ET.parse(out).getroot()) == ET.tostring(ET.parse(path).getroot())
 
 
 def test_chord_notes_each_find_their_own_number(tmp_path):
@@ -125,3 +128,19 @@ def test_every_part_is_folded(tmp_path):
     path.write_text(text, encoding="utf-8")
     assert len(read_score(path).notes) == 4 and len(read_score(path, part=1).notes) == 4
     assert read_tab(path, part=1) == {0: (2, 5), 1: (2, 6), 2: (2, 8), 3: (2, 10)}
+
+
+def test_a_rest_that_would_move_stops_the_fold(tmp_path):
+    path = linked(tmp_path, lower=LOWER + BACK + xml_rest(4, voice=2, staff=1))
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    assert len(read_score(path).notes) == 8
+    assert [r.onset for r in read_notation(path).rests] == [0]
+
+
+def test_a_transpose_of_the_tab_staff_that_sets_the_octave_stops_the_fold(tmp_path):
+    attrs = ATTRS + '<transpose number="2"><diatonic>0</diatonic><chromatic>0</chromatic>' \
+                    '<octave-change>-1</octave-change></transpose>'
+    path = linked(tmp_path, attrs=attrs)
+    assert to_plain_xml(path, tmp_path / "copy.musicxml") is False
+    # As before this task: the tab staff's transpose is the part's first, so all 8 sound an octave down.
+    assert [x.pitch for x in read_score(path).notes] == [52, 52, 53, 53, 55, 55, 57, 57]

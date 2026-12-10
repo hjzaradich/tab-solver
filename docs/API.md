@@ -294,6 +294,11 @@ history (`edits`; at most 50), the redo history is cleared, `document.revision` 
 one, and `focus_note` / `focus_only` say which note to keep selected. When
 `display.show_notation` is off, the first correction of a document adds the notice
 `Turn on "Show sheet music" to see what you are correcting.`
+A correction that makes a linked tab staff a plain copy of the notes folds it away (each
+note is then read once); the pins are cleared, `focus_note` is `null`, and the notice is
+`This change made the tab staff a copy of the notes, so each note is now read once.`,
+followed by `The pins were cleared, because they no longer pointed at the same notes.`
+when there were pins.
 
 | Problem | Message |
 | --- | --- |

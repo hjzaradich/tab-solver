@@ -85,7 +85,11 @@ _PAIRED = ("slur", "tuplet")
 
 @dataclass(frozen=True)
 class EditResult:
-    """What an edit did to the note ids (``read_score`` ids, a tie chain known by its first element)."""
+    """What an edit did to the note ids (``read_score`` ids, a tie chain known by its first element).
+
+    The ids are those of the file as written. If the edit makes a linked tab staff a plain
+    copy of the notes, the next load folds it and the ids change, which ``to_plain_xml`` reports.
+    """
     id_map: dict[int, int | None]   # every old note id -> its new id, or None if the note no longer exists
     new_id: int | None = None       # id of a note the edit created
     changed: bool = True            # False: the edit would change nothing, and nothing was written

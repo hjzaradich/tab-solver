@@ -668,6 +668,7 @@ def _folded_part(part_el: Element) -> Element | None:
     # 3. A part that cannot be timed is left for the reader, which reports the same error.
     try:
         before = _walk_part(copy)
+        shift = _shift(copy, None, 0)
     except ValueError:
         return None
     # 4. Each tab note pairs with the first unpaired staying note of the same start, written
@@ -693,13 +694,20 @@ def _folded_part(part_el: Element) -> Element | None:
             elif child.find("staff") is not None and _staff(child) in tab:
                 measure.remove(child)
         _drop_trailing_backups(measure)
-    # 6. Every staying note keeps its start and every measure its start and length.
-    # WHY: tab written in the middle of a bar would hold the bar's timing together.
+    # 6. Nothing that stays moves or changes: every staying note and rest keeps its start,
+    # every measure its start and length, and the part its pitch shift. WHY: tab written in
+    # the middle of a bar would hold the bar's timing together (a staying note or rest after
+    # it would move), and a <transpose> numbered for the tab staff may be the part's first,
+    # which sets the octave every note is read in.
     try:
         after = _walk_part(copy)
+        same_shift = _shift(copy, None, 0) == shift
     except ValueError:
         return None
-    if ([(p.element, p.onset) for p in after.pitched] != [(p.element, p.onset) for p in staying]
+    staying_rests = [r for r in before.rests if _staff(r.element) not in tab]
+    if (not same_shift
+            or [(p.element, p.onset) for p in after.pitched] != [(p.element, p.onset) for p in staying]
+            or [(r.element, r.onset) for r in after.rests] != [(r.element, r.onset) for r in staying_rests]
             or [(m.onset, m.length) for m in after.measures]
             != [(m.onset, m.length) for m in before.measures]):
         return None
