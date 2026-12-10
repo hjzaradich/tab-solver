@@ -13,8 +13,15 @@ def test_alternatives_for_a_lone_note():
     assert [a.extra_cost for a in alts] == pytest.approx([0.0, 0.2, 0.6, 1.1, 1.6])
 
 def test_close_call_flag_and_message():
-    flags = solve(seq(64), G).flags
+    # B3: the runner-up (string 3 fret 4) costs +0.1, inside the default margin of 0.15
+    flags = solve(seq(59), G).flags
     assert [(f.kind, f.note_ids) for f in flags] == [("close_call", (0,))]
+    assert flags[0].message == "B on string 2 fret 0; also string 3 fret 4 (+0.1)"
+
+def test_default_margin_ignores_a_runner_up_that_is_clearly_worse():
+    # E4's runner-up is +0.2: flagged with a margin of 0.5, not with the default
+    assert solve(seq(64), G).flags == []
+    flags = solve(seq(64), G, Weights(close_call_margin=0.5)).flags
     assert flags[0].message == "E on string 1 fret 0; also string 2 fret 5 (+0.2)"
 
 def test_margin_controls_the_flag():

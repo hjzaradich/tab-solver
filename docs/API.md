@@ -747,7 +747,7 @@ the top line, while `name` is the sounding B4):
 ```json
 {
   "index": 11, "measure": "4", "beat": "3", "onset": 14.0,
-  "flag": "unplayable", "flag_titles": ["Held note released", "Close call"],
+  "flag": "unplayable", "flag_titles": ["Held note released"],
   "notes": [{
     "id": 14, "name": "B4", "duration": 2.0, "grace": false, "placed": true,
     "string": 1, "fret": 7, "finger": 4, "pinned": false,
@@ -774,7 +774,7 @@ and an extra moment, where the C5 tied over from bar 2 continues (no fret number
 ```
 
 and its `stats`: `{"notes": 15, "placed": 15, "unplaced": 0, "released": 1, "unplayable": 1,
-"close_calls": 1, "cost": 5.79, "solve_ms": 3}`.
+"close_calls": 0, "cost": 5.79, "solve_ms": 3}`.
 
 ---
 

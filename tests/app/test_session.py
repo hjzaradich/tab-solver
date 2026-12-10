@@ -445,7 +445,7 @@ def test_commands_are_logged(session, caplog):
     session.set_instrument({"open_reach": 6})
     session.pin(0, 2, 5)
     messages = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
-    assert messages[0].startswith("opened study.musicxml: 15 notes, 2 flags, solved in ")
+    assert messages[0].startswith("opened study.musicxml: 15 notes, 1 flags, solved in ")
     assert messages[0].endswith(" ms")
     assert "instrument changed" in messages and "pinned note 0" in messages
 

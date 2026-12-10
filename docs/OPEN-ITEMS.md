@@ -15,7 +15,7 @@ why it matters. Remove a line when it is done.
 
 - **No download for people who do not build** — there is no GitHub Release; the README tells readers to build `dist\TabSolver` themselves. A release needs the zip of that folder (licence files are already in it) and a note about the unsigned `.exe`.
 - **No contribution notes** — `CONTRIBUTING` and issue templates are not written.
-- **The screenshot is made by hand** — `docs/screenshot.png` (the sample piece, sheet music on, 1280 × 860, dark) was taken on 2026-11-28 with headless Edge from the app in browser mode; retake it when the page changes visibly.
+- **The screenshot is made by hand** — `docs/screenshot.png` (the sample piece, sheet music on, 1280 × 860, dark) was taken on 2026-11-28 with headless Edge from the app in browser mode; retake it when the page changes visibly. It is out of date now: it still shows a close call that the sample no longer has (since the margin went to 0.15).
 
 ## Solver (`src/tabsolver/`)
 

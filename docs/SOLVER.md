@@ -81,7 +81,7 @@ All weights live in `Weights` in `src/tabsolver/cost.py`.
 | `height` | 0.1 | per fret of hand position |
 | `shift_count` | 1.0 | flat cost of any change of hand position |
 | `shift_dist` | 0.25 | per fret the position moves |
-| `close_call_margin` | 0.5 | flag a note when its runner-up spot costs at most this much more |
+| `close_call_margin` | 0.15 | flag a note when its runner-up spot costs at most this much more |
 | `rest_reset` | 1.0 | quarter notes of silence (with nothing ringing) that free the hand; `math.inf` switches the rule off |
 
 **Shape cost** (`shape_cost`), with `P` = position, over the distinct fretted spots
@@ -157,7 +157,11 @@ noise vanishes). The chosen spot is first with exactly 0.0, the rest sorted by
 `(extra_cost, string, fret)`.
 
 If the runner-up's `extra_cost <= close_call_margin`, the note gets a `close_call` flag:
-"B on string 1 fret 7; also string 2 fret 12 (+0.5)".
+"B on string 2 fret 0; also string 3 fret 4 (+0.1)".
+
+The margin is 0.15 because 0.5 flagged 57 of the 187 notes of the reference set, which no
+player would hesitate over (10 of the 12 notes of an open E minor pentatonic scale); at 0.15
+it flags 7 (see [DECISIONS.md](DECISIONS.md), Q3).
 
 Flags come out in moment order; within one moment the unplayable flag comes before close
 calls, and close calls are in note-id order.
@@ -244,4 +248,4 @@ tab is genuinely better, and say why in [DECISIONS.md](DECISIONS.md).
 
 Hints: raise `shift_count` to stay in one position longer; raise `height` to prefer low
 positions; raise `stretch` to avoid off-fret fingers; lower `close_call_margin` to flag fewer
-notes.
+notes (raise it to flag more).

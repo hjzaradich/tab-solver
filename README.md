@@ -70,7 +70,7 @@ open.
 | Mark | Meaning |
 | --- | --- |
 | Red-tinted column with a small triangle | Something there cannot be played as written. The reason: **Out of range** (no string reaches that pitch), **Same string** (two notes only fit on one string), **Too many fingers**, **Too wide** (further apart than your hand reaches) or **Held note released** (a note still ringing has to be let go to play the next one; the new note is placed) |
-| Short line under a column | **Close call**: another string/fret is almost as good. Worth a look |
+| Short line under a column | **Close call**: another string/fret is almost as good (its cost is within 0.15 of the chosen one). Worth a look |
 
 Click a problem to jump to it. If most notes are out of range, a hint suggests changing the
 **Octave** setting or the instrument.
@@ -329,7 +329,6 @@ E|1-----------|------|------|1-----|
                                 !
 
 bar 4, beat 3: cannot be played: F would have to be let go to play B
-bar 4, beat 3: close call: B on string 1 fret 7; also string 2 fret 12 (+0.5)
 Wrote C:\Users\<you>\AppData\Local\Temp\study.tab.musicxml
 ```
 

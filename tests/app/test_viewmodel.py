@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from helpers import note, seq
+from tabsolver.cost import Weights
 from tabsolver.instrument import PRESETS, custom
 from tabsolver.musicxml import read_score
 from tabsolver.score import Score
@@ -22,9 +23,9 @@ MOMENT_KEYS = {"index", "measure", "beat", "onset", "flag", "flag_titles", "note
                "key_change", "time", "rests", "tied", "bar_check"}
 
 
-def view_of(score, inst=G, pins=None):
+def view_of(score, inst=G, pins=None, weights=Weights()):
     pins = pins or {}
-    return build_score_view(score, solve(score, inst, pins=pins or None), inst, pins)
+    return build_score_view(score, solve(score, inst, weights, pins=pins or None), inst, pins)
 
 
 def test_format_beat():
@@ -76,16 +77,18 @@ def test_unplayable_note_is_listed_unplaced():
 
 
 def test_close_call_marks_moment():
-    v = view_of(seq(64))
+    # B3 has a runner-up (string 3 fret 4) only +0.1 away: within the default margin of 0.15.
+    v = view_of(seq(59))
     assert v["moments"][0]["flag"] == "close_call"
     assert v["stats"]["close_calls"] == 1
     assert v["flags"][0]["title"] == "Close call" and v["flags"][0]["moment"] == 0
 
 
 def test_unplayable_wins_over_close_call():
-    # The study's last moment has both a held-note flag and a close call on note 14.
+    # The study's last moment has a held-note flag; with a wide margin it has a close call on
+    # note 14 too (at the default margin the study has no close call).
     score = read_score(STUDY, default_octave_shift=-1)
-    v = view_of(score)
+    v = view_of(score, weights=Weights(close_call_margin=0.5))
     kinds = {f["kind"] for f in v["flags"] if f["moment"] == v["flags"][0]["moment"]}
     assert kinds == {"unplayable", "close_call"}
     assert v["moments"][v["flags"][0]["moment"]]["flag"] == "unplayable"
@@ -117,7 +120,7 @@ def test_study_view():
     score = read_score(STUDY, default_octave_shift=-1)
     v = view_of(score)
     assert v["stats"]["notes"] == 15 and v["stats"]["placed"] == 15
-    assert v["stats"]["unplayable"] == 1 and v["stats"]["close_calls"] == 1
+    assert v["stats"]["unplayable"] == 1 and v["stats"]["close_calls"] == 0
     # The held-note flag placed its note, so nothing is unplaced; one note was released.
     assert v["stats"]["unplaced"] == 0 and v["stats"]["released"] == 1
     held = v["flags"][0]
@@ -145,9 +148,10 @@ def test_flag_titles(reason, title):
 
 
 def test_moment_flag_titles():
-    # The study's last moment has a held-note flag and a close call: both titles, in flag order.
+    # With a wide margin the study's last moment has a held-note flag and a close call: both
+    # titles, in flag order.
     score = read_score(STUDY, default_octave_shift=-1)
-    v = view_of(score)
+    v = view_of(score, weights=Weights(close_call_margin=0.5))
     flagged = v["flags"][0]["moment"]
     assert v["moments"][flagged]["flag_titles"] == ["Held note released", "Close call"]
     assert all(m["flag_titles"] == [] for m in v["moments"] if m["index"] != flagged)
