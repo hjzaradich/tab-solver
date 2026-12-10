@@ -68,6 +68,14 @@ def xml_rest(dur=1, *, voice=1, type_=None, dots=0, measure=False, staff=None) -
     return "".join(parts)
 
 
+def xml_tab(note: str, string, fret) -> str:
+    """The <note> text with a <string> and a <fret> put in before its closing </note>."""
+    return note.replace(
+        "</note>",
+        f"<notations><technical><string>{string}</string><fret>{fret}</fret></technical>"
+        "</notations></note>")
+
+
 def xml_score(measures: list[str], attributes: str = "<divisions>1</divisions>") -> str:
     """A score-partwise document with one part "P1"; measures are numbered from 1.
 

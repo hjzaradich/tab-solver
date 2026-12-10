@@ -587,6 +587,31 @@ def _set_tab(note_el: Element, string: int, fret: int) -> None:
     ET.SubElement(technical, "fret").text = str(fret)
 
 
+def _tab_number(note_el: Element, tag: str) -> int | None:
+    """The first <string> or <fret> under notations/technical as a plain non-negative integer."""
+    el = note_el.find(f"notations/technical/{tag}")
+    text = (el.text or "").strip() if el is not None else ""
+    # isdecimal, not isdigit: "²" passes isdigit but int() rejects it.
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
+def read_tab(path: Path, *, part: int = 0) -> dict[int, tuple[int, int]]:
+    """The string and fret numbers a file already carries: note id -> ``(string, fret)``.
+
+    Only a note whose first element has both a usable <string> and a usable <fret>
+    (plain non-negative whole numbers) gets an entry. A tied note has one entry,
+    under its first note's id. ``path`` may be .mxl.
+    """
+    part_el = _select_part(_score_root(_load_tree(path)), part)
+    found: dict[int, tuple[int, int]] = {}
+    for chain in _chains(_walk(part_el)):
+        first = chain[0]
+        string, fret = _tab_number(first.element, "string"), _tab_number(first.element, "fret")
+        if string is not None and fret is not None:
+            found[first.index] = (string, fret)
+    return found
+
+
 def write_tab(src: Path, dst: Path, solution: Solution, *, part: int = 0) -> None:
     """Copy ``src`` to ``dst`` with <string>/<fret> added for every placed note.
 
