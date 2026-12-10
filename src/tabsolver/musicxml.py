@@ -7,7 +7,7 @@ note values, rests, key/time/clef per measure) for redrawing the sheet music; it
 shares the timing walk and the tie-chain ids with ``read_score``; ``read_part``
 walks a part once for both. Loading folds a linked tab staff (the notes written again on
 a TAB staff below them) into the notes, so every reader sees each note once. Writing
-(``write_tab``) copies a file with <string>/<fret> added.
+(``write_tab``) copies a file with such a tab staff added, which loading folds back in.
 It knows nothing about how strings and frets are chosen. Times are quarter notes
 (``Fraction``), pitches are sounding MIDI numbers.
 
@@ -27,9 +27,11 @@ from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 from xml.etree.ElementTree import Element
 
+from .pitch import pitch_letter
 from .score import Note, Score
 
 if TYPE_CHECKING:  # only for the annotation: reading MusicXML must not need the solver
+    from .instrument import Instrument
     from .solver import Solution
 
 _SEMITONE = {"C": 0, "D": 2, "E": 4, "F": 5, "G": 7, "A": 9, "B": 11}
@@ -272,10 +274,12 @@ def _tie_chains(part_el: Element) -> list[list[Element]]:
     return [[n.element for n in chain] for chain in _chains(_walk(part_el))]
 
 
-def _shift(part_el: Element, octave_shift: int | None, default_octave_shift: int) -> int:
-    """Semitones to add to written pitches; first matching rule wins."""
-    if octave_shift is not None:
-        return octave_shift * 12
+def _declared_shift(part_el: Element) -> int | None:
+    """Semitones the part itself says its written pitches are shifted by; None when it says nothing.
+
+    Its first <transpose> says it; failing that, a first clef with a clef-octave-change
+    (e.g. treble 8vb) says the written octaves already sound right (0).
+    """
     tr = part_el.find(".//transpose")
     if tr is not None:
         try:
@@ -283,10 +287,17 @@ def _shift(part_el: Element, octave_shift: int | None, default_octave_shift: int
         except ValueError:
             raise ValueError("a <transpose> has no usable number") from None
     clef = part_el.find(".//clef")
-    # A clef-octave-change (e.g. treble 8vb) means the written octaves already sound right.
     if clef is not None and clef.find("clef-octave-change") is not None:
         return 0
-    return default_octave_shift * 12
+    return None
+
+
+def _shift(part_el: Element, octave_shift: int | None, default_octave_shift: int) -> int:
+    """Semitones to add to written pitches: the player's octave, else what the part says, else the default."""
+    if octave_shift is not None:
+        return octave_shift * 12
+    declared = _declared_shift(part_el)
+    return default_octave_shift * 12 if declared is None else declared
 
 
 def _score_root(tree: ET.ElementTree) -> Element:
@@ -777,25 +788,357 @@ def read_tab(path: Path, *, part: int = 0) -> dict[int, tuple[int, int]]:
     return found
 
 
-def write_tab(src: Path, dst: Path, solution: Solution, *, part: int = 0) -> None:
-    """Copy ``src`` to ``dst`` with <string>/<fret> added for every placed note.
+def write_tab(src: Path, dst: Path, solution: Solution, inst: Instrument, *, part: int = 0,
+              octave_shift: int | None = None) -> None:
+    """Copy ``src`` to ``dst`` with a TAB staff added below the chosen part's notation.
 
-    Every <note> of a placed note's tie chain gets the same string and fret (fret is
-    relative to the capo). Notes that are not placed lose any <string>/<fret> they had.
-    Everything else is left as read. ``src`` may be .mxl; ``dst`` is always plain UTF-8
-    XML with an XML declaration. The source's DOCTYPE, comments and processing
-    instructions are not preserved (ElementTree drops them when parsing).
+    The part gets one more staff, tuned like ``inst`` (each string with the capo), on which
+    every placed note is written again with its string and fret (fret relative to the
+    capo); every <note> of a placed tie chain gets the same numbers. Notes on the other
+    staves carry no string or fret. A note that is not placed is left off the tab staff (a
+    rest of its length when nothing else sounds with it). A part that is already tab after
+    loading gets the numbers on its own notes instead, with no staff added. The part also
+    says the octave the solver read it in (``octave_shift`` as given to ``read_score``).
+    Other parts are left as read. The result reads back, folded, as the same score with
+    the solution as its tab.
+
+    ``src`` may be .mxl; ``dst`` is always plain UTF-8 XML with an XML declaration. The
+    source's DOCTYPE, comments and processing instructions are not preserved (ElementTree
+    drops them when parsing). A bar whose time unit changes after its first note is a
+    ``ValueError``.
     """
     tree = _load_tree(src)
     part_el = _select_part(_score_root(tree), part)
+    used = _shift(part_el, octave_shift, inst.written_octave_shift)
+    try:
+        declared = _declared_shift(part_el)
+    except ValueError:  # an unreadable <transpose> the player's octave overrode: it is replaced
+        declared = None
+    tab_of = _placed_tab(part_el, solution)
+    if any(_text(clef, "sign") == "TAB" for clef in part_el.iter("clef")):
+        for note_el in part_el.iter("note"):
+            if note_el.find("pitch") is not None:
+                if id(note_el) in tab_of:
+                    _set_tab(note_el, *tab_of[id(note_el)])
+                else:
+                    _clear_tab(note_el)
+    elif part_el.find("measure") is not None:
+        _add_tab_staff(part_el, tab_of, inst)
+    # WHY: the frets are for the octave the solver read. A program reading the notes an
+    # octave away would see frets that contradict them, and this app would read its own
+    # export an octave off when the player chose the octave by hand.
+    if declared != used and part_el.find("measure") is not None:
+        for attributes in part_el.iter("attributes"):
+            for tr in attributes.findall("transpose"):
+                attributes.remove(tr)
+        transpose = ET.Element("transpose")
+        ET.SubElement(transpose, "chromatic").text = "0"
+        ET.SubElement(transpose, "octave-change").text = str(used // 12)
+        _insert_in_order(_first_attributes(part_el), transpose, _ATTRIBUTES_ORDER)
+    tree.write(dst, encoding="UTF-8", xml_declaration=True)
+
+
+# --- Writing the tab staff ---
+
+# Children of <attributes>, <note> and <forward> in schema order.
+_ATTRIBUTES_ORDER = ("footnote", "level", "divisions", "key", "time", "staves", "part-symbol",
+                     "instruments", "clef", "staff-details", "transpose", "for-part", "directive",
+                     "measure-style")
+_NOTE_ORDER = ("grace", "cue", "chord", "pitch", "unpitched", "rest", "duration", "tie",
+               "instrument", "footnote", "level", "voice", "type", "dot", "accidental",
+               "time-modification", "stem", "notehead", "notehead-text", "staff", "beam",
+               "notations", "lyric", "play", "listen")
+_FORWARD_ORDER = ("duration", "footnote", "level", "voice", "staff")
+# What a tab staff copy of a note does without: it is drawn as a fret number.
+_NOT_ON_TAB = ("stem", "beam", "notehead", "accidental", "lyric")
+_TAB_NOTATIONS = ("tied", "tuplet")
+# The note value of a note: what an unplaced chord's first note hands to the note that leads.
+_NOTE_VALUE = ("duration", "type", "dot", "time-modification")
+
+
+def _insert_in_order(parent: Element, child: Element, order: tuple[str, ...]) -> None:
+    """Insert ``child`` after every child of ``parent`` that comes no later in ``order``."""
+    rank = order.index(child.tag)
+    position = 0
+    for i, el in enumerate(parent):
+        if el.tag in order and order.index(el.tag) <= rank:
+            position = i + 1
+    parent.insert(position, child)
+
+
+def _put(parent: Element, tag: str, text: str, order: tuple[str, ...]) -> None:
+    """Give ``parent`` exactly one ``tag`` child with ``text``, in its schema place."""
+    for el in parent.findall(tag):
+        parent.remove(el)
+    child = ET.Element(tag)
+    child.text = text
+    _insert_in_order(parent, child, order)
+
+
+def _first_attributes(part_el: Element) -> Element:
+    """The <attributes> at the start of the first measure (before any note); made when missing."""
+    measure = part_el.find("measure")
+    for el in measure:
+        if el.tag in ("note", "backup", "forward"):
+            break
+        if el.tag == "attributes":
+            return el
+    attributes = ET.Element("attributes")
+    measure.insert(0, attributes)
+    return attributes
+
+
+def _placed_tab(part_el: Element, solution: Solution) -> dict[int, tuple[int, int]]:
+    """``id(element)`` -> (string, fret) for every <note> of every placed tie chain."""
     # A note's id is its index among the part's pitched notes in document order.
     index = {id(el): i for i, el in enumerate(e for e in part_el.iter("note")
                                               if e.find("pitch") is not None)}
+    found: dict[int, tuple[int, int]] = {}
     for chain in _tie_chains(part_el):
         placement = solution.placements.get(index[id(chain[0])])
-        for note_el in chain:
-            if placement is None:
-                _clear_tab(note_el)
+        if placement is not None:
+            for note_el in chain:
+                found[id(note_el)] = (placement.string, placement.fret)
+    return found
+
+
+def _divisions_text(value: Fraction) -> str:
+    """A length in divisions as MusicXML writes it: whole, else an exact decimal when there is one."""
+    if value.denominator == 1:
+        return str(value.numerator)
+    places, rest = 0, value.denominator
+    for factor in (2, 5):
+        count = 0
+        while rest % factor == 0:
+            rest //= factor
+            count += 1
+        places = max(places, count)
+    if rest != 1:
+        return f"{value.numerator}/{value.denominator}"  # only from a source that wrote one
+    # Exactly ``places`` decimals: the value has no more.
+    digits = str(abs(value.numerator * 10 ** places // value.denominator)).rjust(places + 1, "0")
+    return f"{'-' if value < 0 else ''}{digits[:-places]}.{digits[-places:]}"
+
+
+def _staff_count(part_el: Element) -> int:
+    """How many staves the part has: its largest <staves>, or a larger staff number it uses."""
+    count = 1
+    for el in part_el.iter("staves"):
+        count = max(count, _staff_number(el.text) or 1)
+    # WHY also the numbers used: a note on a staff the part never declared must not end up
+    # on the tab staff, where reading the file back would count it as tab.
+    for el in part_el.iter("staff"):
+        count = max(count, _staff_number(el.text) or 1)
+    for el in part_el.iterfind("measure/attributes/*[@number]"):
+        count = max(count, _staff_number(el.get("number")) or 1)
+    return count
+
+
+def _tab_voices(part_el: Element, staff: int) -> dict[str, str]:
+    """The tab staff's voice for each voice of the part, in order of first appearance.
+
+    No <voice> counts as voice 1. Numbers start at ``4 * (staff - 1) + 1``, as notation
+    programs number the voices of later staves.
+    """
+    voices: dict[str, str] = {}
+    for el in part_el.iter():
+        if el.tag in ("note", "forward"):
+            voice = _text(el, "voice") or "1"
+            if voice not in voices:
+                voices[voice] = str(4 * (staff - 1) + 1 + len(voices))
+    return voices
+
+
+def _tuning(inst: Instrument, staff: int) -> Element:
+    """The tab staff's <staff-details>: one line per string, line 1 the lowest, capo included.
+
+    WHY the capo is in the tuning and there is no <capo>: frets are counted from the capo,
+    so a tuning raised by it makes every fret agree with its pitch in any program.
+    """
+    details = ET.Element("staff-details", number=str(staff))
+    ET.SubElement(details, "staff-lines").text = str(len(inst.open_strings))
+    for line, open_pitch in enumerate(reversed(inst.open_strings), start=1):
+        sounding = open_pitch + inst.capo
+        name = pitch_letter(sounding)
+        tuning = ET.SubElement(details, "staff-tuning", line=str(line))
+        ET.SubElement(tuning, "tuning-step").text = name[0]
+        if name.endswith("#"):
+            ET.SubElement(tuning, "tuning-alter").text = "1"
+        ET.SubElement(tuning, "tuning-octave").text = str(sounding // 12 - 1)
+    return details
+
+
+def _add_tab_staff(part_el: Element, tab_of: dict[int, tuple[int, int]], inst: Instrument) -> None:
+    """Add the TAB staff below a part's staves, with the placed notes written again on it.
+
+    Each measure's tab material goes after its own content (before a closing barline),
+    starting with a <backup> to the measure's start. WHY there: removing it leaves every
+    note, rest and measure where it was, which is what lets the reader fold it back in.
+    """
+    staff = _staff_count(part_el) + 1
+    voices = _tab_voices(part_el, staff)
+    divisions = Fraction(1)
+    planned: list[tuple[Element, list[Element]]] = []
+    for position, measure in enumerate(part_el.findall("measure"), start=1):
+        copies, end, divisions = _measure_on_tab(measure, measure.get("number") or str(position),
+                                                 divisions, staff, voices, tab_of)
+        if end > 0:
+            back = ET.Element("backup")
+            ET.SubElement(back, "duration").text = _divisions_text(end)
+            copies.insert(0, back)
+        elif end < 0:  # a source that backs up past its own start: go forward to it
+            ahead = ET.Element("forward")
+            ET.SubElement(ahead, "duration").text = _divisions_text(-end)
+            ET.SubElement(ahead, "staff").text = str(staff)
+            copies.insert(0, ahead)
+        planned.append((measure, copies))
+    for note_el in part_el.iter("note"):
+        if note_el.find("pitch") is not None:
+            _clear_tab(note_el)
+    for measure, copies in planned:
+        children = list(measure)
+        at = len(children)
+        while at and children[at - 1].tag == "barline":
+            at -= 1
+        measure[at:at] = copies
+    for staves in part_el.iterfind("measure/attributes/staves"):
+        staves.text = str(staff)
+    attributes = _first_attributes(part_el)
+    if attributes.find("staves") is None:
+        _put(attributes, "staves", str(staff), _ATTRIBUTES_ORDER)
+    clef = ET.Element("clef", number=str(staff))
+    ET.SubElement(clef, "sign").text = "TAB"
+    ET.SubElement(clef, "line").text = "5"
+    _insert_in_order(attributes, clef, _ATTRIBUTES_ORDER)
+    _insert_in_order(attributes, _tuning(inst, staff), _ATTRIBUTES_ORDER)
+
+
+def _measure_on_tab(measure: Element, number: str, divisions: Fraction, staff: int,
+                    voices: dict[str, str], tab_of: dict[int, tuple[int, int]]
+                    ) -> tuple[list[Element], Fraction, Fraction]:
+    """A measure's time-bearing elements as written on the tab staff.
+
+    Returns the copies, where the measure's own content ends (in divisions, from its start)
+    and the divisions in force after it.
+    """
+    copies: list[Element] = []
+    cursor = Fraction(0)
+    started = False
+    children = list(measure)
+    i = 0
+    while i < len(children):
+        el = children[i]
+        i += 1
+        if el.tag == "attributes":
+            text = _text(el, "divisions")
+            if text:
+                value = _number(text, "<divisions> is not a usable number")
+                # WHY: the copies come after the bar's content, where only the last time
+                # unit is in force; earlier lengths would be read in the wrong unit.
+                if started and value != divisions:
+                    raise ValueError(f"the time unit changes inside bar {number}; "
+                                     "a tab staff cannot be added")
+                divisions = value
+        elif el.tag == "backup":
+            started = True
+            cursor -= _duration(el, "a <backup> has no usable duration")
+            copies.append(deepcopy(el))
+        elif el.tag == "forward":
+            started = True
+            cursor += _duration(el, "a <forward> has no usable duration")
+            ahead = deepcopy(el)
+            _put(ahead, "voice", voices[_text(el, "voice") or "1"], _FORWARD_ORDER)
+            _put(ahead, "staff", str(staff), _FORWARD_ORDER)
+            copies.append(ahead)
+        elif el.tag == "note":
+            started = True
+            group = [el]
+            if el.find("rest") is None:
+                # A chord: this note and the notes with <chord/> right after it.
+                while (i < len(children) and children[i].tag == "note"
+                       and children[i].find("chord") is not None and children[i].find("rest") is None):
+                    group.append(children[i])
+                    i += 1
+                copies.extend(_chord_on_tab(group, staff, voices, tab_of))
             else:
-                _set_tab(note_el, placement.string, placement.fret)
-    tree.write(dst, encoding="UTF-8", xml_declaration=True)
+                copies.append(_tab_copy(el, staff, voices))
+            if el.find("chord") is None and el.find("grace") is None:
+                cursor += _duration(el, "a note has no usable duration")
+    return copies, cursor, divisions
+
+
+def _chord_on_tab(group: list[Element], staff: int, voices: dict[str, str],
+                  tab_of: dict[int, tuple[int, int]]) -> list[Element]:
+    """A note or chord on the tab staff: its placed notes, or a rest of its length.
+
+    When the first note is not placed, the first placed one leads and takes its note
+    value, so time does not shift. Nothing is written for an unplaced grace note or chord
+    note, which take no time.
+    """
+    head = group[0]
+    placed = [el for el in group if id(el) in tab_of]
+    if not placed:
+        if head.find("grace") is not None or head.find("chord") is not None:
+            return []
+        return [_rest_on_tab(head, staff, voices)]
+    copies = []
+    for el in placed:
+        copy = _tab_copy(el, staff, voices)
+        if el is placed[0] and el is not head:
+            _take_note_value(copy, head)
+        _set_tab(copy, *tab_of[id(el)])
+        copies.append(copy)
+    return copies
+
+
+def _tab_copy(el: Element, staff: int, voices: dict[str, str]) -> Element:
+    """A copy of a note or rest for the tab staff: its own voice and staff, nothing drawn on notation only."""
+    copy = deepcopy(el)
+    for tag in _NOT_ON_TAB:
+        for child in copy.findall(tag):
+            copy.remove(child)
+    for notations in copy.findall("notations"):
+        for child in list(notations):
+            if child.tag not in _TAB_NOTATIONS:
+                notations.remove(child)
+        if len(notations) == 0:
+            copy.remove(notations)
+    _put(copy, "voice", voices[_text(el, "voice") or "1"], _NOTE_ORDER)
+    _put(copy, "staff", str(staff), _NOTE_ORDER)
+    return copy
+
+
+def _take_note_value(copy: Element, head: Element) -> None:
+    """Give ``copy`` the place in time of ``head``: its <chord/> or none, its note value and tuplet."""
+    for child in copy.findall("chord"):
+        copy.remove(child)
+    if head.find("chord") is not None:
+        _insert_in_order(copy, ET.Element("chord"), _NOTE_ORDER)
+    for tag in _NOTE_VALUE:
+        for child in copy.findall(tag):
+            copy.remove(child)
+    for tag in _NOTE_VALUE:
+        for child in head.findall(tag):
+            _insert_in_order(copy, deepcopy(child), _NOTE_ORDER)
+    tuplets = head.findall("notations/tuplet")
+    if tuplets and copy.find("notations/tuplet") is None:
+        notations = copy.find("notations")
+        if notations is None:
+            notations = ET.Element("notations")
+            _insert_in_order(copy, notations, _NOTE_ORDER)
+        notations.extend(deepcopy(t) for t in tuplets)
+
+
+def _rest_on_tab(head: Element, staff: int, voices: dict[str, str]) -> Element:
+    """A rest on the tab staff as long as ``head``, with its note value and tuplet."""
+    rest = ET.Element("note")
+    ET.SubElement(rest, "rest")
+    for tag in _NOTE_VALUE:
+        for child in head.findall(tag):
+            _insert_in_order(rest, deepcopy(child), _NOTE_ORDER)
+    _put(rest, "voice", voices[_text(head, "voice") or "1"], _NOTE_ORDER)
+    _put(rest, "staff", str(staff), _NOTE_ORDER)
+    tuplets = head.findall("notations/tuplet")
+    if tuplets:
+        ET.SubElement(rest, "notations").extend(deepcopy(t) for t in tuplets)
+    return rest

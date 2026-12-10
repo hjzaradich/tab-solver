@@ -36,7 +36,7 @@ def test_half_a_tab_or_an_unreadable_number_is_no_tab(tmp_path):
 def test_reads_back_what_write_tab_wrote(tmp_path):
     src, dst = write(tmp_path, [n("C", 4) + n("E", 4, chord=True) + n("G", 4, dur=2)]), tmp_path / "out.musicxml"
     solution = solve(read_score(src, default_octave_shift=-1), G)
-    write_tab(src, dst, solution)
+    write_tab(src, dst, solution, G)
     assert read_tab(dst) == {i: (p.string, p.fret) for i, p in solution.placements.items()}
 
 

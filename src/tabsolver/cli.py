@@ -84,7 +84,7 @@ def _run(args: argparse.Namespace) -> None:
     score = read_score(src, part=args.part, octave_shift=args.octave_shift,
                        default_octave_shift=inst.written_octave_shift)
     solution = solve(score, inst, pins=pins or None)
-    write_tab(src, dst, solution, part=args.part)
+    write_tab(src, dst, solution, inst, part=args.part, octave_shift=args.octave_shift)
     tuning = " ".join(pitch_name(p) for p in reversed(inst.open_strings))
     print(f"{inst.name}: {tuning}")
     print(ascii_tab(score, solution, inst))

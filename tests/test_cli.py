@@ -5,13 +5,18 @@ from tabsolver.cli import main
 
 STUDY = Path(__file__).parent / "fixtures" / "study.musicxml"
 
+def _tab_staff(path):
+    """The pitched notes of the exported tab staff (staff 2), in file order."""
+    return [x for x in ET.parse(path).getroot().iter("note")
+            if x.find("pitch") is not None and x.findtext("staff") == "2"]
+
 def test_end_to_end(tmp_path, capsys):
     out = tmp_path / "study.tab.musicxml"
     assert main([str(STUDY), "-o", str(out)]) == 0
     text = capsys.readouterr().out
     assert "bar 4, beat 3: cannot be played: F would have to be let go to play B" in text
     assert f"Wrote {out}" in text
-    pitched = [x for x in ET.parse(out).getroot().iter("note") if x.find("pitch") is not None]
+    pitched = _tab_staff(out)
     assert len(pitched) == 16
     assert all(x.findtext("notations/technical/fret") is not None for x in pitched)
     assert pitched[4].findtext("notations/technical/string") == "6"   # the held low F
@@ -26,7 +31,7 @@ def test_default_output_name(tmp_path):
 def test_pin_flag(tmp_path, capsys):
     out = tmp_path / "o.musicxml"
     assert main([str(STUDY), "-o", str(out), "--pin", "0:2:5"]) == 0
-    first = next(x for x in ET.parse(out).getroot().iter("note") if x.find("pitch") is not None)
+    first = _tab_staff(out)[0]
     assert (first.findtext("notations/technical/string"), first.findtext("notations/technical/fret")) == ("2", "5")
 
 def test_custom_tuning_and_reach(tmp_path, capsys):
@@ -53,7 +58,7 @@ def test_unreadable_file_returns_2(tmp_path, capsys, name, data):
 
 def _frets(path):
     return [(x.findtext("notations/technical/string"), x.findtext("notations/technical/fret"))
-            for x in ET.parse(path).getroot().iter("note") if x.find("pitch") is not None]
+            for x in _tab_staff(path)]
 
 def test_custom_tuning_reads_like_the_guitar_preset(tmp_path, capsys):
     preset, custom = tmp_path / "preset.musicxml", tmp_path / "custom.musicxml"

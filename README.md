@@ -269,7 +269,7 @@ page."), which takes about twice as long.
 
 | Choice | File | Use |
 | --- | --- | --- |
-| MusicXML | `<name>.tab.musicxml` | The score with string and fret numbers added; opens in MuseScore, Guitar Pro and others as tab |
+| MusicXML | `<name>.tab.musicxml` | The score with a tab staff added below it, written the way MuseScore reads tab; not yet checked in MuseScore itself |
 | Text | `<name>.tab.txt` | Plain-text tab plus the list of problems, for printing or pasting |
 | Project | `<name>.tabproj` | Everything (piece, instrument, part, pins) to continue later; open it with **Open…** |
 
@@ -311,7 +311,7 @@ All start-up options, building `TabSolver.exe` and how to change the code are in
 ## The `tab-solver` command line
 
 The solver also works without the app: it reads a MusicXML file, prints text tab and the
-problems, and writes the score back with string and fret numbers. Real run on the sample
+problems, and writes the score back with a tab staff added below it. Real run on the sample
 piece:
 
 ```

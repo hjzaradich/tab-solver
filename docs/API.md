@@ -424,7 +424,10 @@ Downloads the open piece. `format` is one of `EXPORT_FORMATS` in `src/tabapp/ses
 | `text` | `<stem>.tab.txt` | `text/plain; charset=utf-8` |
 | `project` | `<stem>.tabproj` | `application/octet-stream` |
 
-`<stem>` is the document name without its last suffix.
+`<stem>` is the document name without its last suffix. The `musicxml` file is the score
+with a tab staff added below the open part (`write_tab`): the notes keep their staff without
+string or fret numbers, and every placed note is written again on the tab staff with its
+string and fret. A note that could not be placed is left off the tab staff.
 
 ```
 GET /api/export?format=text&token=$T

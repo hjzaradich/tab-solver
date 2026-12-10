@@ -52,7 +52,7 @@ Tab Solver is two Python packages and one web page:
 | `src/tabsolver/shapes.py` | `Placement`, `Shape`, `shapes_for` (every valid fingering of one moment, eight rules) and `why_unplayable`. |
 | `src/tabsolver/cost.py` | `Weights`, `shape_cost`, `move_cost`, `shift_cost`. |
 | `src/tabsolver/solver.py` | `solve()`: segments, forward/backward shortest path, `Flag`, `Alternative`, `Solution`. See [SOLVER.md](SOLVER.md). |
-| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (a linked tab staff folded into the notes on load, timing, ties, octave shift), `read_part` (one walk for both readings), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml` (also says whether a tab staff was folded), `read_tab` (the string and fret numbers a file already carries), and `write_tab` (a copy with `<string>`/`<fret>` added). Every unreadable file is a `ValueError` with a short message. |
+| `src/tabsolver/musicxml.py` | Reading one part of `.musicxml`/`.xml`/`.mxl` into a `Score` (a linked tab staff folded into the notes on load, timing, ties, octave shift), `read_part` (one walk for both readings), `read_notation` (the same part as printed: `WrittenNote`, `WrittenRest`, `WrittenMeasure`, `Notation`; same timing walk and note ids), `list_parts`, `to_plain_xml` (also says whether a tab staff was folded), `read_tab` (the string and fret numbers a file already carries), and `write_tab` (a copy with a TAB staff added below the part, tuned like the instrument with the capo, every placed note written again on it with its string and fret, and the octave the solver read the part in written into it; a part that is already tab gets the numbers on its own notes). Every unreadable file is a `ValueError` with a short message. |
 | `src/tabsolver/written.py` | The engraving rules, pure: key-signature alterations, clefs and staff positions (diatonic steps), `printed_accidentals` (the signs a note needs, from its alteration) and `derive_alters` (the alterations, from the printed signs), per measure and per step and octave. Shared by `tabapp.notation` and `musicxml_edit`. |
 | `src/tabsolver/musicxml_edit.py` | Corrections on a file: `set_key`, `set_clef`, `move_note`, `set_accidental`, `delete_note`, `add_note`. Each reads the written symbols, changes them, derives every alteration again, writes plain XML and returns an `EditResult` (exact old id → new id map, the id of a created note). The only module besides `musicxml.py` that touches XML; reuses its loading, walk and tie chains. |
 | `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
@@ -246,9 +246,10 @@ when `document.kind == "scan"`, which puts the sentence on the bar's columns
 | Write | `Session.export_to(fmt, path)` → `_build_export` → `write_bytes` |
 | Reply | `{"saved": path}` → toast "Saved C:\…" |
 
-`_build_export`: `musicxml` runs `write_tab` on `work_dir/source.musicxml`; `text` is name,
-instrument line, `ascii_tab`, `format_flags`; `project` is `project_bytes(...)`. In a
-browser the menu sets a hidden link to `GET /api/export?format=…&token=…` and clicks it.
+`_build_export`: `musicxml` runs `write_tab` on `work_dir/source.musicxml` with the
+instrument and the octave setting; `text` is name, instrument line, `ascii_tab`,
+`format_flags`; `project` is `project_bytes(...)`. In a browser the menu sets a hidden link
+to `GET /api/export?format=…&token=…` and clicks it.
 
 ## Threading model
 

@@ -68,8 +68,11 @@ def test_export_musicxml(session):
     assert name == "study.tab.musicxml"
     root = ET.fromstring(data)
     pitched = [n for n in root.iter("note") if n.find("pitch") is not None]
-    assert len(pitched) == 16
-    assert all(n.findtext("notations/technical/fret") is not None for n in pitched)
+    upper = [n for n in pitched if (n.findtext("staff") or "1") == "1"]
+    lower = [n for n in pitched if n.findtext("staff") == "2"]
+    assert len(upper) == 16 and len(lower) == 16 and len(pitched) == 32
+    assert all(n.find("notations/technical/fret") is None for n in upper)
+    assert all(n.findtext("notations/technical/fret") is not None for n in lower)
 
 
 def test_export_musicxml_uses_the_open_part_and_leaves_no_files(session, tmp_path):

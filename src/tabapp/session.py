@@ -1318,7 +1318,8 @@ class Session:
             if fmt == "musicxml":
                 tmp = self._work_dir / "export.musicxml"
                 try:
-                    write_tab(source, tmp, loaded.solution, part=loaded.part)
+                    write_tab(source, tmp, loaded.solution, self._inst, part=loaded.part,
+                              octave_shift=self._cfg.octave_shift)
                     return f"{stem}.tab.musicxml", tmp.read_bytes()
                 finally:
                     tmp.unlink(missing_ok=True)
