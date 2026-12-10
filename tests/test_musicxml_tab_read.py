@@ -1,8 +1,10 @@
 """Reading the string and fret numbers a MusicXML file already carries."""
+import xml.etree.ElementTree as ET
+
 import pytest
 from helpers import xml_note as n, xml_score, xml_tab
 from tabsolver.instrument import PRESETS
-from tabsolver.musicxml import read_score, read_tab, write_tab
+from tabsolver.musicxml import read_score, read_tab, strip_tab, write_tab
 from tabsolver.solver import solve
 
 G = PRESETS["guitar"]
@@ -41,3 +43,13 @@ def test_reads_back_what_write_tab_wrote(tmp_path):
 def test_bad_part_index(tmp_path):
     with pytest.raises(ValueError, match="part 2 out of range"):
         read_tab(write(tmp_path, [n("C", 4)]), part=2)
+
+
+def test_strip_tab_removes_every_string_and_fret_and_nothing_else(tmp_path):
+    slurred = xml_tab(n("C", 4), 5, 3).replace("<technical>", '<slur type="start"/><technical>')
+    src, out = write(tmp_path, [slurred + xml_tab(n("D", 4), 4, 0)]), tmp_path / "stripped.musicxml"
+    strip_tab(src, out)
+    root = ET.parse(out).getroot()
+    assert root.find(".//string") is None and root.find(".//fret") is None and root.find(".//technical") is None
+    assert len(root.findall(".//slur")) == 1
+    assert read_score(out) == read_score(src)

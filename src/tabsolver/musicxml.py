@@ -330,6 +330,18 @@ def to_plain_xml(src: Path, dst: Path) -> bool:
     return folded
 
 
+def strip_tab(src: Path, dst: Path) -> None:
+    """Copy ``src`` to ``dst`` as plain XML (like ``to_plain_xml``) with no string or fret numbers.
+
+    WHY: MuseScore draws a <string> on an ordinary staff as a circled number on the note
+    and throws the <fret> away, so the copy it is handed must not carry them.
+    """
+    tree, _ = _load(src)
+    for note_el in tree.getroot().iter("note"):
+        _clear_tab(note_el)
+    tree.write(dst, encoding="UTF-8", xml_declaration=True)
+
+
 class PartReading:
     """One part of a file, parsed and walked once; both readings come from the same walk.
 

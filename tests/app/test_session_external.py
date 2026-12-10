@@ -11,6 +11,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from helpers import xml_note, xml_score, xml_tab
 
 from tabapp import musescore
 from tabapp.musescore import MUSESCORE_URL
@@ -621,3 +622,16 @@ def test_a_scan_finishing_during_load(scanning, tmp_path):
     assert outcome["error"] == NOT_EDITING
     v = scanning.view()
     assert v["document"]["kind"] == "scan" and v["score"]["stats"]["notes"] == 15
+
+
+def test_the_copy_for_musescore_has_no_string_or_fret_numbers(windows, tmp_path):
+    src = tmp_path / "tabbed.musicxml"
+    src.write_text(xml_score([xml_tab(xml_note("C", 4), 5, 3) + xml_note("D", 4)]), encoding="utf-8")
+    s = make_session(work_dir=tmp_path / "work")
+    try:
+        s.open_path(src)
+        s.start_external_edit()
+        start = (tmp_path / "work" / "musescore-1" / "start.musicxml").read_text(encoding="utf-8")
+        assert "<pitch>" in start and "<string>" not in start and "<fret>" not in start
+    finally:
+        s.close()

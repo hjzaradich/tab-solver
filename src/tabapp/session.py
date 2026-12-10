@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
 from tabsolver.instrument import PRESETS, Instrument
-from tabsolver.musicxml import PartReading, list_parts, read_part, to_plain_xml, write_tab
+from tabsolver.musicxml import PartReading, list_parts, read_part, strip_tab, to_plain_xml, write_tab
 from tabsolver.render import ascii_tab, format_flags
 from tabsolver.score import Score, moments
 from tabsolver.solver import Solution, solve
@@ -1126,10 +1126,10 @@ class Session:
             try:
                 shutil.rmtree(folder, ignore_errors=True)  # a leftover from a reused work_dir
                 folder.mkdir(parents=True)
-                shutil.copyfile(self._work_dir / _SOURCE, snapshot)
+                strip_tab(self._work_dir / _SOURCE, snapshot)
                 convert = list(self._musescore_convert_command(exe, snapshot, ext.mscz))
                 window = list(self._musescore_open_command(exe, ext.mscz))
-            except OSError as e:
+            except (OSError, ValueError) as e:
                 raise _wrapped("The piece could not be prepared for MuseScore.") from e
             self._ext_state, self._external = "starting", ext
         try:
