@@ -261,6 +261,17 @@ Facts verified by running MuseScore Studio 4.7.7 on the build machine (2026-11-2
 | M14 | 2026-11-26 | On Windows the `PATH` fallback of `find_musescore` and `find_audiveris` accepts only a `.exe` (`scan.which_program`). | Review: `shutil.which` also returns `.cmd`/`.bat` files and searches the current folder first, so a script next to the app could be run. | Low. |
 | M15 | 2026-11-26 | The page shows the "Opening…" banner from its own in-flight start command and starts polling from the reply; **Edit in MuseScore…** is disabled while a hand-off is not idle; the Scanner and MuseScore dialogs close each other. | Review: the first poll could beat the start command and stop on `idle`, so the banner never showed. | Low. |
 
+## Tab quality, measured (2026-12)
+
+Why: [the design](superpowers/specs/2026-12-10-tab-quality-and-tab-staff-design.md) measured
+the solver on a reference set of eight pieces with known-good tab
+(`tests/reference/guitar`, `python -m tabsolver.compare`). Each change below is judged by
+`tests/test_reference_tabs.py`.
+
+| # | Date | Decision | Reason | Cost to reverse |
+| --- | --- | --- | --- | --- |
+| Q1 | 2026-12-10 | A rest of a quarter note or more, with nothing still ringing, frees the hand: the search starts a new segment there (`Weights.rest_reset = 1.0`; `math.inf` switches it off). `Moment.rest_before` carries the silence. | Finding F2: a phrase in fifth position, two bars of silence, then F E D C put the F on string 2 fret 6 instead of string 1 fret 1, because a shift cost the same after a long rest as with no time at all. The reference piece `after_rest.musicxml` went from 7 of 8 notes right to 8 of 8; no other piece's tab changed. | Low: one block in `_solve_segments` and one weight. |
+
 ## Known simplifications (accepted for v1)
 
 Details in [SOLVER.md](SOLVER.md#7-known-simplifications).

@@ -13,7 +13,7 @@ from tabsolver.instrument import PRESETS
 REFERENCE = Path(__file__).parent / "reference" / "guitar"
 # file: (notes, notes the solver puts elsewhere, close-call flags)
 EXPECTED = {
-    "after_rest.musicxml": (8, 1, 1),
+    "after_rest.musicxml": (8, 0, 2),
     "ode_to_joy.musicxml": (15, 0, 4),
     "open_chords.musicxml": (52, 0, 0),
     "romanza.musicxml": (60, 4, 26),

@@ -165,6 +165,12 @@ def _solve_segments(score: Score, inst: Instrument, w: Weights, pins: Pins | Non
     seg = _Segment()
 
     for m in moments(score):
+        # A rest frees the hand: after enough silence the next notes start a new segment,
+        # so getting there costs nothing. WHY here, before anything is dropped: the hand
+        # was free during the rest even if this moment's own notes cannot be played.
+        if seg.moments and m.rest_before >= w.rest_reset:
+            segments.append(seg)
+            seg = _Segment()
         new = [notes[i] for i in m.starting]
         # Notes with no spot on the instrument can never be placed, so they are flagged and
         # taken out first. WHY: otherwise one note below the range would leave the whole

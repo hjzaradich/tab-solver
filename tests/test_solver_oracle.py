@@ -8,6 +8,7 @@ going to the earlier shape in ``shapes_for`` order.
 """
 import math
 import random
+from dataclasses import replace
 
 import pytest
 from helpers import note
@@ -363,3 +364,16 @@ def test_alternatives_and_close_calls_match_brute_force(seed, score, cost, spots
     close = sorted(nid for nid, want in expected.items()
                    if len(want) > 1 and want[1][2] <= W.close_call_margin)
     assert sorted(f.note_ids[0] for f in sol.flags if f.kind == "close_call") == close
+
+
+@pytest.mark.parametrize("seed", [c[0] for c in CASES][:10])
+def test_a_rest_splits_the_search_exactly(seed):
+    """A score, silence, the same score again: the answer is the oracle's on each half."""
+    score = random_score(seed)
+    n = len(score.notes)
+    later = [replace(x, id=x.id + n, onset=x.onset + 20) for x in score.notes]
+    both = solve(Score.of(list(score.notes) + later), G, W)
+    cost, spots = brute_force(score, G, W)
+    assert both.total_cost == cost + cost
+    assert {i: (p.string, p.fret) for i, p in both.placements.items()} == \
+        {**spots, **{i + n: s for i, s in spots.items()}}

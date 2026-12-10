@@ -25,6 +25,7 @@ class Weights:
     shift_count: float = 3.0        # flat cost of any position change
     shift_dist: float = 0.5         # per fret the position moves
     close_call_margin: float = 0.5  # flag a note whose runner-up spot costs at most this much more
+    rest_reset: float = 1.0         # quarter notes of silence that free the hand (inf: never)
 
 
 def shape_cost(shape: Shape, inst: Instrument, w: Weights) -> float:

@@ -56,6 +56,9 @@ class Moment:
     onset: Fraction
     starting: tuple[int, ...]   # ids of notes that begin here
     sounding: tuple[int, ...]   # starting ids plus ids still ringing, sorted
+    # Quarter notes of silence right before this moment: its onset minus the latest end of
+    # any earlier note, never below 0; 0 for the first moment.
+    rest_before: Fraction = Fraction(0)
 
 
 def moments(score: Score) -> list[Moment]:
@@ -64,7 +67,8 @@ def moments(score: Score) -> list[Moment]:
     One moment per distinct onset among non-grace notes; each grace note gets a
     moment of its own, placed before the normal moment at the same onset (in id
     order). A note rings into a later moment while ``onset + duration > moment.onset``;
-    a grace note never rings on (its duration is 0).
+    a grace note never rings on (its duration is 0). ``rest_before`` is the silence since
+    the latest end of any earlier note (a grace note ends where it starts).
     """
     # Groups of starting notes in time order. Score.of already puts grace notes
     # first within an onset, so a grace note becomes its own group before the chord.
@@ -78,12 +82,18 @@ def moments(score: Score) -> list[Moment]:
 
     result: list[Moment] = []
     ringing: list[Note] = []
+    latest_end: Fraction | None = None   # the latest end of any note seen so far
     for group in groups:
         onset = group[0].onset
         # Strictly later end than this onset keeps a note alive; ending exactly here frees it.
         ringing = [n for n in ringing if n.onset + n.duration > onset]
         starting = tuple(n.id for n in group)
         sounding = tuple(sorted(starting + tuple(n.id for n in ringing)))
-        result.append(Moment(len(result), onset, starting, sounding))
+        rest = Fraction(0) if latest_end is None else max(Fraction(0), onset - latest_end)
+        result.append(Moment(len(result), onset, starting, sounding, rest))
         ringing.extend(n for n in group if not n.grace)
+        for n in group:
+            end = n.onset + n.duration
+            if latest_end is None or end > latest_end:
+                latest_end = end
     return result

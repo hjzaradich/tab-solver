@@ -55,3 +55,18 @@ def test_score_equality_hash_and_repr_unchanged():
     assert repr(a) == f"Score(notes={a.notes!r})"
     a.by_id(0)  # using the lookup changes nothing visible
     assert a == b and hash(a) == hash(b)
+
+
+def test_rest_before_counts_the_silence_before_a_moment():
+    score = Score.of([note(0, 60, onset=0), note(1, 62, onset=1), note(2, 64, onset=4)])
+    assert [m.rest_before for m in moments(score)] == [0, 0, 2]
+
+
+def test_no_rest_while_a_note_rings():
+    score = Score.of([note(0, 40, onset=0, dur=8), note(1, 64, onset=0), note(2, 65, onset=4)])
+    assert [m.rest_before for m in moments(score)] == [0, 0]
+
+
+def test_a_grace_note_after_a_rest_takes_the_rest():
+    score = Score.of([note(0, 60, onset=0), note(1, 62, onset=4, dur=0, grace=True), note(2, 64, onset=4)])
+    assert [m.rest_before for m in moments(score)] == [0, 3, 0]

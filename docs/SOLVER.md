@@ -30,6 +30,9 @@ where at least one note starts).
   just before the normal moment at the same onset.
 - `Moment.starting`: ids of notes that begin here. `Moment.sounding`: those plus the notes
   still ringing from earlier (a note rings while `onset + duration > moment.onset`).
+- `Moment.rest_before`: quarter notes of silence right before the moment (its onset minus
+  the latest end of any earlier note, never below 0; 0 for the first moment). A grace note
+  after a rest takes the rest, so the chord after it sees 0.
 - Tied notes were already merged into one long note by the reader, so a tie is one
   decision.
 
@@ -79,6 +82,7 @@ All weights live in `Weights` in `src/tabsolver/cost.py`.
 | `shift_count` | 3.0 | flat cost of any change of hand position |
 | `shift_dist` | 0.5 | per fret the position moves |
 | `close_call_margin` | 0.5 | flag a note when its runner-up spot costs at most this much more |
+| `rest_reset` | 1.0 | quarter notes of silence (with nothing ringing) that free the hand; `math.inf` switches the rule off |
 
 **Shape cost** (`shape_cost`), with `P` = position, over the distinct fretted spots
 (absolute fret `a`, finger `k`):
@@ -110,21 +114,26 @@ of each moment (`_Segment.costs[k][i]` = cheapest path ending in shape `i` of mo
 
 For each moment, with `new` = starting notes and `held` = notes still ringing (not dropped):
 
-0. First, every new note with no position on the instrument (`inst.positions(pitch)` is
+0. First, a rest frees the hand: if the segment has moments and `Moment.rest_before >=
+   rest_reset` (default 1 quarter note; nothing can be ringing, since a ringing note ends
+   the silence), the segment is closed and a new one starts, so the move across the rest
+   costs nothing. This comes before anything is dropped: the hand was free during the rest
+   even if this moment's own notes cannot be played.
+1. Then every new note with no position on the instrument (`inst.positions(pitch)` is
    empty; a pin is always a valid spot, so pins cannot change this) is taken out: one
    `out_of_range` flag whose `note_ids` are just those notes and whose message names just
    them ("C is outside the range of guitar"), and the notes are dropped. The steps below
    continue with the remaining new notes, so a piano chord with one bass note below the
    guitar's range still gets tab for the rest. If no new note remains, the moment joins no
    segment, held notes ring on, and the segment carries on from the previous layer.
-1. `shapes_for(held + new)`. If there are shapes and at least one is reachable from the
+2. `shapes_for(held + new)`. If there are shapes and at least one is reachable from the
    previous layer, the moment joins the segment.
-2. Otherwise, if `new` fits on its own: flag `held_note` ("F would have to be let go to
+3. Otherwise, if `new` fits on its own: flag `held_note` ("F would have to be let go to
    play B"), drop the held notes from later checks, close the segment and start a new one.
    The new notes **are placed**; the held note is what gives way.
-3. Otherwise the (remaining) new notes cannot be played together: flag with
+4. Otherwise the (remaining) new notes cannot be played together: flag with
    `why_unplayable`'s reason (`same_string`, `too_many_fingers` or `too_wide`; never
-   `out_of_range`, step 0 took those out), leave **all** of those new notes unplaced, and
+   `out_of_range`, step 1 took those out), leave **all** of those new notes unplaced, and
    continue the segment from the previous layer. Held notes ring on undisturbed.
 
 `Flag.note_ids` (sorted, never empty) are the flagged notes: for `out_of_range` only the
@@ -193,6 +202,7 @@ of pitches and the pins, not on note ids).
 | At a `held_note` flag the new note is placed and the held note gives way. | The flag's kind is still "unplayable"; the app titles it "Held note released". The command line and text export still say "cannot be played". |
 | A pinned note's alternatives list holds only its pin. | To choose another spot, unpin first. |
 | A chord that cannot be fingered leaves its whole moment unplaced. | Two notes on one string, or a stretch too wide: none of that moment's new notes get tab (an out-of-range note is the exception: only it is left out). |
+| A rest frees the hand all at once. | Silence of `rest_reset` (1) quarter note or more, with nothing ringing, makes the next move free; a shorter rest changes nothing, and a longer one costs no more than a one-beat rest. |
 | Weights are first guesses, not tuned. | See below. |
 | Extreme weights: `barre=inf` makes `total_cost` NaN; `shift_count=inf` with no shift-free path flags `too_wide`. | Old behaviour kept on purpose; misleading reason. |
 
