@@ -151,11 +151,12 @@ def _options(parser: argparse.ArgumentParser) -> set[str]:
 def real_options(monkeypatch):
     """Long options of ``python -m tabapp`` and of ``tab-solver``, read from their parsers."""
     from tabapp.__main__ import parse_args
-    from tabsolver import cli
+    from tabsolver import cli, compare
 
     app = _options(_parser_of(parse_args, monkeypatch, []))
     solver = _options(cli._parser())
-    return {"tabapp": app, "tabsolver.cli": solver, "tab-solver": solver}
+    return {"tabapp": app, "tabsolver.cli": solver, "tab-solver": solver,
+            "tabsolver.compare": _options(compare._parser())}
 
 
 @pytest.mark.parametrize("name", COMMAND_DOCS)

@@ -35,6 +35,7 @@ Tab Solver is two Python packages and one web page:
   packaging/launcher.py ──► tabapp.__main__.main     (entry of the built TabSolver.exe)
 
   tabsolver:  pitch ◄─ instrument ◄─ shapes ◄─ cost ◄─ solver ◄─ render ◄─ cli
+              render, musicxml, solver ◄─ compare
               score ◄─ shapes, solver, musicxml, render
               written ◄─ musicxml_edit ─► musicxml        (written ◄─ tabapp.notation too)
 ```
@@ -56,6 +57,7 @@ Tab Solver is two Python packages and one web page:
 | `src/tabsolver/musicxml_edit.py` | Corrections on a file: `set_key`, `set_clef`, `move_note`, `set_accidental`, `delete_note`, `add_note`. Each reads the written symbols, changes them, derives every alteration again, writes plain XML and returns an `EditResult` (exact old id → new id map, the id of a created note). The only module besides `musicxml.py` that touches XML; reuses its loading, walk and tie chains. |
 | `src/tabsolver/render.py` | Text output: `ascii_tab`, `format_flags`, `format_beat`. |
 | `src/tabsolver/cli.py` | The `tab-solver` command. `main()` returns 0, or 2 on a user error. |
+| `src/tabsolver/compare.py` | How far the solver agrees with a tab known to be good: `compare` (a solution against a reference of string and fret numbers), `compare_file` (reads the file's own tab with `read_tab`, solves without it), `format_agreement`, and the `python -m tabsolver.compare` command. `main()` returns 0, or 2 on a user error. |
 
 ### tabapp
 
