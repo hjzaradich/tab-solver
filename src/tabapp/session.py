@@ -87,7 +87,9 @@ _EDIT_HINT = 'Turn on "Show sheet music" to see what you are correcting.'
 _CORRECTION_FAILED = "That correction could not be made: "
 _STALE = "The piece changed. Try again."
 _KEY_CHANGES_GONE = "This piece had key changes. It now has one key signature throughout; Undo brings them back."
-_CLEF_CHANGES_GONE = "This piece had clef changes. It now has one clef throughout; Undo brings them back."
+_PINS_GONE = ("The pins of this project were cleared, because it was saved before Tab Solver read its "
+              "tab staff.")
+_CLEF_CHANGES_GONE ="This piece had clef changes. It now has one clef throughout; Undo brings them back."
 CLEF_HINT = ('With Octave on Auto, "Treble" and "Treble, sounding an octave lower (guitar)" give the same tab; '
              "the choice only changes how the music is drawn.")
 
@@ -407,7 +409,8 @@ class Session:
         The file is copied to plain XML, its parts listed and part 0 read and solved
         before anything changes; any failure raises ``SessionError`` and changes nothing.
         With ``project``, its instrument, part and pins are used instead (pins through
-        the stale-pin filter) and the instrument becomes the session's, saved to settings.
+        the stale-pin filter, or none, with a notice, when a tab staff was folded away)
+        and the instrument becomes the session's, saved to settings.
         ``label`` (default: the document name) is what error messages call the file;
         ``error`` (default: ``"Cannot open <label>: "``) is how an error message starts,
         followed by the reason.
@@ -419,14 +422,16 @@ class Session:
         try:
             # A plain open keeps the session's instrument, which is already built.
             inst = cfg.build() if project else self._inst
-            to_plain_xml(path, incoming)
+            folded = to_plain_xml(path, incoming)
             parts = tuple(list_parts(incoming))
             if not parts:
                 raise ValueError("the file has no parts.")
             if part >= len(parts):
                 raise ValueError(f"This file has no part {part}.")
             reading, score = self._read(incoming, cfg, inst, part)
-            pins = _fitting_pins(project.pins, score, inst) if project else {}
+            # WHY a fold clears a project's pins: they were made when the tab staff's copies
+            # counted as notes, so their ids now mean other notes.
+            pins = _fitting_pins(project.pins, score, inst) if project and not folded else {}
             solution, ms = _timed_solve(score, inst, pins)
             notation = _read_notation(reading, part, score)
             os.replace(incoming, self._work_dir / _SOURCE)
@@ -448,7 +453,10 @@ class Session:
         self._end_external("another piece was opened")
         if project:
             self._cfg, self._inst = cfg, inst
-            self._note_dropped_pins(len(project.pins) - len(pins))
+            if folded and project.pins:
+                self._notices.append(_PINS_GONE)
+            else:
+                self._note_dropped_pins(len(project.pins) - len(pins))
             self._save_instrument()
         log.info("opened %s: %d notes, %d flags, solved in %d ms",
                  doc.name, len(score.notes), len(solution.flags), ms)

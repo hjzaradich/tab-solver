@@ -843,6 +843,9 @@ resume work, with the piece embedded so the original file is not needed.
 Anything else → "not a Tab Solver project file." On opening, the embedded piece goes
 through the normal MusicXML path; pins that no longer fit the instrument are dropped with a
 notice, and the project's instrument becomes the session's (and is saved to settings).
+When the embedded piece has a linked tab staff that is folded away on opening, the project
+was saved with every note counted twice, so all its pins are cleared, with the notice
+`The pins of this project were cleared, because it was saved before Tab Solver read its tab staff.`
 
 To change the format: bump `_VERSION` in `src/tabapp/project.py`, keep reading version 1,
 and extend `tests/app/test_project.py`.

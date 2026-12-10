@@ -5,7 +5,8 @@ XML or zipped .mxl), timing, tie merging and the octave/transpose adjustment to
 sounding pitch. ``read_notation`` reads the same part as printed (written spelling,
 note values, rests, key/time/clef per measure) for redrawing the sheet music; it
 shares the timing walk and the tie-chain ids with ``read_score``; ``read_part``
-walks a part once for both. Writing
+walks a part once for both. Loading folds a linked tab staff (the notes written again on
+a TAB staff below them) into the notes, so every reader sees each note once. Writing
 (``write_tab``) copies a file with <string>/<fret> added.
 It knows nothing about how strings and frets are chosen. Times are quarter notes
 (``Fraction``), pitches are sounding MIDI numbers.
@@ -18,6 +19,7 @@ from __future__ import annotations
 import re
 import zipfile
 import zlib
+from copy import deepcopy
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -40,8 +42,22 @@ _PLAIN_NUMBER = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:/\d+)?")
 def _load_tree(path: Path) -> ET.ElementTree:
     """Parse a .musicxml/.xml file, or the root score of a zipped .mxl, into an ElementTree.
 
-    Comments and processing instructions are dropped by the parser.
+    Comments and processing instructions are dropped by the parser. A linked tab staff
+    is folded into the notes (see ``_fold_tab_staves``).
     """
+    return _load(path)[0]
+
+
+def _load(path: Path) -> tuple[ET.ElementTree, bool]:
+    """``_load_tree``, and whether a tab staff was folded away."""
+    tree = _parse(path)
+    root = tree.getroot()
+    folded = root.tag == "score-partwise" and _fold_tab_staves(root)
+    return tree, folded
+
+
+def _parse(path: Path) -> ET.ElementTree:
+    """The file as parsed, nothing changed; errors as ``_load_tree``."""
     path = Path(path)
     try:
         # A .mxl that is not a zip must fail as a bad .mxl, not as bad XML.
@@ -303,12 +319,15 @@ def list_parts(path: Path) -> list[str]:
             for i, p in enumerate(root.findall("part"), start=1)]
 
 
-def to_plain_xml(src: Path, dst: Path) -> None:
+def to_plain_xml(src: Path, dst: Path) -> bool:
     """Copy ``src`` (.mxl or plain XML) to ``dst`` as uncompressed UTF-8 XML with a declaration.
 
-    Like ``write_tab``, the DOCTYPE, comments and processing instructions are dropped.
+    Like ``write_tab``, the DOCTYPE, comments and processing instructions are dropped. A
+    linked tab staff is folded into the notes (see ``_fold_tab_staves``); True when one was.
     """
-    _load_tree(src).write(dst, encoding="UTF-8", xml_declaration=True)
+    tree, folded = _load(src)
+    tree.write(dst, encoding="UTF-8", xml_declaration=True)
+    return folded
 
 
 class PartReading:
@@ -593,6 +612,132 @@ def _tab_number(note_el: Element, tag: str) -> int | None:
     text = (el.text or "").strip() if el is not None else ""
     # isdecimal, not isdigit: "²" passes isdigit but int() rejects it.
     return int(text) if text.isascii() and text.isdecimal() else None
+
+
+# --- A linked tab staff: the notes written a second time on a TAB staff below them ---
+
+def _fold_tab_staves(root: Element) -> bool:
+    """Fold each part's linked tab staff into its notes; True when any part was folded.
+
+    MuseScore and TuxGuitar write a guitar part as notation with the same notes again on a
+    TAB staff below it. Read as it is, every note would count twice. Per part, all or
+    nothing (see ``_folded_part``): the tab staff's notes, rests, directions, clef and staff
+    details go, and each tab note's string and fret move to its partner, the staying note
+    with the same start, written pitch and grace flag. A part that does not fold exactly is
+    left as it was, so no note is ever dropped or moved by this.
+    """
+    folded = False
+    for i, part_el in enumerate(list(root)):
+        if part_el.tag != "part":
+            continue
+        new = _folded_part(part_el)
+        if new is not None:
+            root[i] = new
+            folded = True
+    return folded
+
+
+def _staff_number(text: str | None) -> int | None:
+    """A staff ``number`` attribute as an integer; None when it is not a plain one."""
+    text = (text or "").strip()
+    return int(text) if text.isascii() and text.isdecimal() else None
+
+
+def _folded_part(part_el: Element) -> Element | None:
+    """A folded copy of ``part_el``, or None when the part is to be left as it is.
+
+    The work is done on a copy, so a fold that stops half way leaves the file untouched.
+    """
+    # 1. A staff's clef is its first <clef>; it is a tab staff when that clef's sign is TAB.
+    first_sign: dict[int, str | None] = {}
+    for clef in part_el.iterfind("measure/attributes/clef"):
+        number = _staff_number(clef.get("number", "1"))
+        if number is None:
+            return None
+        first_sign.setdefault(number, _text(clef, "sign"))
+    tab = {number for number, sign in first_sign.items() if sign == "TAB"}
+    if not tab:
+        return None
+    # 2. Notes on other staves, and every tab staff below every other staff. A tab-only part
+    # is ordinary music; a tab staff above the notation is not handled.
+    others = {number for number in first_sign if number not in tab}
+    notated = {_staff(el) for el in part_el.iter("note") if el.find("pitch") is not None} - tab
+    if not notated or min(tab) <= max(others | notated):
+        return None
+    copy = deepcopy(part_el)
+    # 3. A part that cannot be timed is left for the reader, which reports the same error.
+    try:
+        before = _walk_part(copy)
+    except ValueError:
+        return None
+    # 4. Each tab note pairs with the first unpaired staying note of the same start, written
+    # pitch and grace flag, in file order. WHY: a tab note with no partner means the tab
+    # staff is not a plain copy, and removing it would drop a note.
+    staying = [p for p in before.pitched if _staff(p.element) not in tab]
+    waiting: dict[tuple[Fraction, int, bool], list[_Pitched]] = {}
+    for p in staying:
+        waiting.setdefault((p.onset, p.pitch, p.grace), []).append(p)
+    pairs: list[tuple[Element, Element]] = []
+    for p in before.pitched:
+        if _staff(p.element) in tab:
+            queue = waiting.get((p.onset, p.pitch, p.grace))
+            if not queue:
+                return None
+            pairs.append((p.element, queue.pop(0).element))
+    # 5. Remove everything on the tab staves, the <backup> left dangling at the end of each
+    # measure, and the tab staves' attributes.
+    for measure in copy.findall("measure"):
+        for child in list(measure):
+            if child.tag == "attributes":
+                _drop_tab_attributes(child, tab, min(tab) - 1)
+            elif child.find("staff") is not None and _staff(child) in tab:
+                measure.remove(child)
+        _drop_trailing_backups(measure)
+    # 6. Every staying note keeps its start and every measure its start and length.
+    # WHY: tab written in the middle of a bar would hold the bar's timing together.
+    try:
+        after = _walk_part(copy)
+    except ValueError:
+        return None
+    if ([(p.element, p.onset) for p in after.pitched] != [(p.element, p.onset) for p in staying]
+            or [(m.onset, m.length) for m in after.measures]
+            != [(m.onset, m.length) for m in before.measures]):
+        return None
+    # 7. The file's own string and fret move onto the note, unless it carries its own.
+    for tab_el, partner in pairs:
+        string, fret = _tab_number(tab_el, "string"), _tab_number(tab_el, "fret")
+        own = _tab_number(partner, "string") is not None and _tab_number(partner, "fret") is not None
+        if string is not None and fret is not None and not own:
+            _set_tab(partner, string, fret)
+    return copy
+
+
+def _drop_tab_attributes(attributes: Element, tab: set[int], left: int) -> None:
+    """Remove the tab staves' clef, staff details and the like; ``left`` staves remain."""
+    for el in list(attributes):
+        if _staff_number(el.get("number")) in tab:
+            attributes.remove(el)
+    staves = attributes.find("staves")
+    if staves is not None:
+        if left == 1:
+            attributes.remove(staves)
+        else:
+            staves.text = str(left)
+
+
+def _drop_trailing_backups(measure: Element) -> None:
+    """Remove the <backup> elements at the end of a measure.
+
+    WHY barlines are passed over: a closing <barline> comes after the last staff, and it
+    takes no time, so a backup in front of it changes nothing either.
+    """
+    children = list(measure)
+    end = len(children)
+    while end and children[end - 1].tag in ("backup", "barline"):
+        end -= 1
+    for child in children[end:]:
+        if child.tag == "backup":
+            measure.remove(child)
 
 
 def read_tab(path: Path, *, part: int = 0) -> dict[int, tuple[int, int]]:

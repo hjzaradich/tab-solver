@@ -350,3 +350,34 @@ def test_project_keeps_line_endings_of_the_source(tmp_path):
         assert json.loads(dst.read_bytes().decode("utf-8"))["musicxml"] == stored
     finally:
         s.close()
+
+
+def _linked_score():
+    """Notation on staff 1 and the same four notes again on a TAB staff 2, as MuseScore writes it."""
+    from helpers import xml_note, xml_score, xml_tab
+    attrs = ('<divisions>1</divisions><staves>2</staves>'
+             '<clef number="1"><sign>G</sign><line>2</line></clef>'
+             '<clef number="2"><sign>TAB</sign><line>5</line></clef>'
+             '<staff-details number="2"><staff-lines>6</staff-lines></staff-details>')
+    upper = "".join(xml_note(s, 4, staff=1) for s in "EFGA")
+    lower = "".join(xml_tab(xml_note(s, 4, staff=2, voice=5), 2, f)
+                    for s, f in zip("EFGA", (5, 6, 8, 10)))
+    return xml_score([upper + "<backup><duration>4</duration></backup>" + lower], attributes=attrs)
+
+
+LINKED = _linked_score()
+PINS_GONE = "The pins of this project were cleared, because it was saved before Tab Solver read its tab staff."
+
+
+def test_a_project_saved_with_a_tab_staff_loses_its_pins_with_a_notice(session, tmp_path):
+    dst = tmp_path / "linked.tabproj"
+    # Note 0 is the written E (sounding E3); string 4 fret 2 fits it, so only the new rule removes the pin.
+    save_project(dst, ProjectData("linked.musicxml", LINKED, InstrumentConfig(), 0, {0: (4, 2)}))
+    v = session.open_path(dst)
+    assert v["pins"] == {} and v["notices"] == [PINS_GONE]
+
+
+def test_such_a_project_without_pins_opens_without_a_notice(session, tmp_path):
+    dst = tmp_path / "linked_plain.tabproj"
+    save_project(dst, ProjectData("linked.musicxml", LINKED, InstrumentConfig(), 0, {}))
+    assert session.open_path(dst)["notices"] == []
